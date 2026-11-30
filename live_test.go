@@ -260,36 +260,38 @@ func TestLiveAPIKeyPermissions(t *testing.T) {
 func TestLivePersonalTokens(t *testing.T) {
 	c, s := live(t)
 	ctx := context.Background()
-	// minting is qAuth's own My account's only (EXA-489): a product's token
-	// is refused, even right after a sign-in
-	for _, tok := range []string{"shop-member-token", s.FreshTokens["shop-member"]} {
-		_, err := c.As(tok).Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "x", Permissions: []string{s.Permission}})
-		if e := wantStatus(t, err, 403); !strings.Contains(e.Message, "qAuth's own My account") {
-			t.Fatalf("%+v", e)
-		}
+	// from an app (EXA-626): a token that isn't fresh is refused; a fresh one
+	// needs the person's confirm step
+	if _, err := c.As("shop-member-token").Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "x", Permissions: []string{s.Permission}, Password: "Pass-shop-admin-1!"}); err == nil {
+		t.Fatal("a token that isn't fresh made a personal token")
 	}
-	me := c.As("shop-member-token")
-	choices := must(me.Tokens.Choices(ctx, s.Shop))(t).Items
+	app := c.As(s.FreshTokens["shop-admin"])
+	_, err := app.Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "x", Permissions: []string{s.Permission}})
+	if e := wantStatus(t, err, 403); e.Code != "CONFIRM_NEEDED" {
+		t.Fatalf("%+v", e)
+	}
+	choices := must(app.Tokens.Choices(ctx, s.Shop))(t).Items
 	if len(choices) != 1 || len(choices[0].Permissions) != 1 || choices[0].Permissions[0].Key != "contacts:read" {
 		t.Fatalf("%+v", choices)
 	}
-	tk := struct {
-		Key    struct{ ID string }
-		Secret string
-	}{Secret: s.PAT.Secret}
-	tk.Key.ID = s.PAT.ID // made in qAuth's My account (the test server)
-	kc := must(c.ValidateKey(ctx, tk.Secret, ValidateKeyOptions{}))(t)
+	minted := must(app.Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "CLI", Permissions: []string{s.Permission}, Password: "Pass-shop-admin-1!"}))(t)
+	if minted.Key.CreatedVia == nil || minted.Key.CreatedVia.ClientID != "cid-fresh" || minted.Key.ExpiresAt == nil {
+		t.Fatalf("%+v", minted.Key)
+	}
+	kc := must(c.ValidateKey(ctx, minted.Secret, ValidateKeyOptions{}))(t)
 	if kc.Key.Kind != "pat" || !KeyMay(kc, s.API, "contacts:read") {
 		t.Fatalf("%+v", kc.Key)
 	}
-	if n := len(must(me.Tokens.List(ctx))(t).Items); n != 1 {
-		t.Fatal(n)
+	// the app lists and revokes only its own: not the one made in My account
+	items := must(app.Tokens.List(ctx))(t).Items
+	if len(items) != 1 || items[0].ID != minted.Key.ID {
+		t.Fatalf("%+v", items)
 	}
-	wantStatus(t, c.As("shop-admin-token").Tokens.Revoke(ctx, tk.Key.ID), 404)
-	if err := me.Tokens.Revoke(ctx, tk.Key.ID); err != nil {
+	wantStatus(t, app.Tokens.Revoke(ctx, s.PAT.ID), 404)
+	if err := app.Tokens.Revoke(ctx, minted.Key.ID); err != nil {
 		t.Fatal(err)
 	}
-	if kc := must(c.ValidateKey(ctx, tk.Secret, ValidateKeyOptions{}))(t); kc.Valid {
+	if kc := must(c.ValidateKey(ctx, minted.Secret, ValidateKeyOptions{}))(t); kc.Valid {
 		t.Fatal("revoked token still valid")
 	}
 }

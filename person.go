@@ -60,7 +60,8 @@ func (p *Person) Org(orgID string) *OrgClient { return newOrgClient(p.t, orgID) 
 // the person in one organization, with a subset of their own permissions.
 type PersonalTokens struct{ t *transport }
 
-// List lists the person's tokens (never the secrets).
+// List lists the person's tokens (never the secrets); with your app's
+// token, only the tokens your app made.
 func (x *PersonalTokens) List(ctx context.Context) (*Page[APIKey], error) {
 	return list[APIKey](ctx, x.t, "/v1/me/tokens", nil)
 }
@@ -71,7 +72,10 @@ func (x *PersonalTokens) Choices(ctx context.Context, orgID string) (*Page[Token
 	return list[TokenChoice](ctx, x.t, "/v1/me/token-choices", url.Values{"org": {orgID}})
 }
 
-// Create makes a token. The secret is shown ONCE.
+// Create makes a token. The secret is shown ONCE. With your app's token
+// (EXA-626): only when the app's PersonalTokensFromApp setting is on, after
+// a fresh sign-in (403 FRESH_SIGN_IN_REQUIRED) and the person's confirm step
+// (403 CONFIRM_NEEDED), only your own API, ending within the API's limit.
 func (x *PersonalTokens) Create(ctx context.Context, tk NewPersonalToken) (*MintedAPIKey, error) {
 	var out MintedAPIKey
 	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/me/tokens", nil, tk, &out))

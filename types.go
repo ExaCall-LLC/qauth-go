@@ -351,8 +351,9 @@ type APIKey struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
-	// CreatedVia is the app whose token minted the key on the organization
-	// API; nil for keys made in qAuth's Console or Portal.
+	// CreatedVia is the app whose token minted the key (the organization
+	// API) or the personal token (EXA-626); nil when made in qAuth's
+	// Console or Portal.
 	CreatedVia *KeyCreatedVia `json:"createdVia,omitempty"`
 }
 
@@ -402,9 +403,17 @@ type TokenChoice struct {
 type NewPersonalToken struct {
 	OrgID string `json:"orgId"`
 	Name  string `json:"name"`
-	// Permissions are permission ids from Tokens.Choices.
-	Permissions []string   `json:"permissions"`
-	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	// Permissions are permission ids from Tokens.Choices (from your app:
+	// only your own API's).
+	Permissions []string `json:"permissions"`
+	// ExpiresAt: from your app, at most the API's limit (default 90
+	// days); left out, that limit.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// Password, Code, PhoneCode: from your app, the person confirms it's
+	// them (403 CONFIRM_NEEDED says which to ask).
+	Password  string `json:"password,omitempty"`
+	Code      string `json:"code,omitempty"`
+	PhoneCode string `json:"phoneCode,omitempty"`
 }
 
 // App is an app an organization can use.

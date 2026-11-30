@@ -245,6 +245,9 @@ type SessionSettings struct {
 	PasskeyAddFreshness json.RawMessage `json:"passkeyAddFreshness,omitempty"`
 	// PasskeyAddDevOrigins: the add-a-passkey API answers localhost origins too (development).
 	PasskeyAddDevOrigins bool `json:"passkeyAddDevOrigins"`
+	// PersonalTokensFromApp: the app may create a person's personal tokens
+	// for its own API with their token (off by default).
+	PersonalTokensFromApp bool `json:"personalTokensFromApp"`
 	// Deprecated: retired with the embedded add-a-passkey page (always false).
 	EmbedPasskeyPage bool `json:"embedPasskeyPage"`
 	// Deprecated: retired (always false).
@@ -276,6 +279,9 @@ type OrgSessionSettings struct {
 	SkipChooser     *bool   `json:"skipChooser,omitempty"`
 	SkipLastEmail   *bool   `json:"skipLastEmail,omitempty"`
 	EmailCodeSignIn *bool   `json:"emailCodeSignIn,omitempty"`
+	// PersonalTokensFromApp: only false (the app may not create this
+	// organization's people's personal tokens).
+	PersonalTokensFromApp *bool `json:"personalTokensFromApp,omitempty"`
 	// ReverifyOnReuse: "always", or fewer minutes (a JSON number) than the app's rule.
 	ReverifyOnReuse json.RawMessage `json:"reverifyOnReuse,omitempty"`
 }

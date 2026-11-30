@@ -382,6 +382,11 @@ keys generated in the test.
 
 ## Changes
 
+- **0.21.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `NewPersonalToken` takes the person's confirm
+  step (`Password`, `Code`, `PhoneCode`); `Tokens.Create` works with your app's token when its `PersonalTokensFromApp`
+  setting is on (only your own API, ending within the API's limit, `CreatedVia` names your app); `List`/`Revoke` with
+  your app's token reach only the tokens it made. `SessionSettings.PersonalTokensFromApp` and the organizations'
+  `PersonalTokensFromApp` (only false).
 - **0.20.0** (2026-11-28): `client.AsBrowser(token, qauth.Browser{UserAgent, IP})`: pass the person's browser's
   User-Agent and address (`X-QAuth-Client-UA`, `X-QAuth-Client-IP`) for the passkey's name, the notice email, the audit
   and the inline step's limits; never for access. `As` is unchanged (qAuth EXA-640).
