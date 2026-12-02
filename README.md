@@ -382,6 +382,8 @@ keys generated in the test.
 
 ## Changes
 
+- **0.22.0** (2026-12-02): `Proof.EmailCode`: after an admin reset of a person's second steps, the first new one also asks
+  for the code `POST /v1/me/confirm/email` sent to their verified email (`CONFIRM_NEEDED`'s `data.emailCheck`; qAuth EXA-765).
 - **0.21.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `NewPersonalToken` takes the person's confirm
   step (`Password`, `Code`, `PhoneCode`); `Tokens.Create` works with your app's token when its `PersonalTokensFromApp`
   setting is on (only your own API, ending within the API's limit, `CreatedVia` names your app); `List`/`Revoke` with

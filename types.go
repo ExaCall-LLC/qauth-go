@@ -759,6 +759,10 @@ type Proof struct {
 	// PhoneCode: the code sent by SMS (a person whose second step is
 	// their phone; POST /v1/me/confirm/phone sends it).
 	PhoneCode string `json:"phoneCode,omitempty"`
+	// EmailCode: after an admin reset of the person's second steps, the
+	// first new one also asks for the code POST /v1/me/confirm/email sent
+	// to their verified email (CONFIRM_NEEDED's data.emailCheck).
+	EmailCode string `json:"emailCode,omitempty"`
 }
 
 // SessionInfo is one of the person's sign-in sessions.
