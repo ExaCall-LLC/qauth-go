@@ -382,6 +382,8 @@ keys generated in the test.
 
 ## Changes
 
+- **0.23.0** (2026-12-07): `MyOrg.Roles` (`MyOrgRole`) and `Effective.ViaOwner`: under the new organization model an Owner's computed
+  power is visible to apps: the built-in Admin of every level the organization holds, marked `ViaOwner` (qAuth EXA-939).
 - **0.22.0** (2026-12-02): `Proof.EmailCode`: after an admin reset of a person's second steps, the first new one also asks
   for the code `POST /v1/me/confirm/email` sent to their verified email (`CONFIRM_NEEDED`'s `data.emailCheck`; qAuth EXA-765).
 - **0.21.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `NewPersonalToken` takes the person's confirm

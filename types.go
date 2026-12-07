@@ -54,6 +54,21 @@ type MyOrg struct {
 	// Levels maps an API's id to the organization's levels there, top first
 	// (empty: no levels; everything works as without levels).
 	Levels map[string][]LevelRef `json:"levels,omitempty"`
+	// Roles are the person's roles here: the ones given to them and, for an
+	// Owner under the new organization model, the built-in Admin of every
+	// level the organization holds in an app, marked ViaOwner (computed on
+	// every read, never stored). Build contexts from this.
+	Roles []MyOrgRole `json:"roles,omitempty"`
+}
+
+// MyOrgRole is one role of the person in an organization. ViaOwner: held
+// only because they are an Owner.
+type MyOrgRole struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	App      string `json:"app,omitempty"` // the API's id ("" = an organization role)
+	LevelID  string `json:"levelId,omitempty"`
+	ViaOwner bool   `json:"viaOwner,omitempty"`
 }
 
 // LevelRef names one level of an API's own list (Operator, Provider, Customer…).
@@ -89,6 +104,9 @@ type Effective struct {
 	App   string   `json:"app"`
 	Org   string   `json:"org"`
 	Roles []string `json:"roles"`
+	// ViaOwner names the Roles held only because the person is an Owner of
+	// the organization (computed on every read, never stored).
+	ViaOwner []string `json:"viaOwner,omitempty"`
 	// Permissions are the app's permission keys, e.g. "contacts:read".
 	Permissions []string `json:"permissions"`
 	// OrgPermissions are qAuth's organization-management permission keys.
