@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // OrgClient is one organization, as the caller (a person or an API key)
@@ -321,6 +322,29 @@ func IdempotencyKey(key string) CreateOption {
 func (o *OrgClient) Rename(ctx context.Context, name string) (*Org, error) {
 	var out Org
 	return ret(&out, o.t.call(ctx, http.MethodPut, o.p(""), nil, map[string]string{"name": name}, &out))
+}
+
+// OrgDeleted answers DeleteFromApp.
+type OrgDeleted struct {
+	Removed     bool       `json:"removed"`
+	SoftDeleted bool       `json:"softDeleted,omitempty"`
+	PurgeAfter  *time.Time `json:"purgeAfter,omitempty"`
+}
+
+// DeleteFromApp deletes a child from one app (API) on the new organization
+// model, as its parent in that app with the parent's key that carries
+// qauth:org:suborgs:delete:
+// its levels, its people's roles, its parent row and its access there go; its
+// other apps stay. With no app left it is soft-deleted (the tenant can
+// restore it). api "" is the one app your key is its parent in. Refused (409)
+// while it has child organizations in that app. Nothing is notified.
+func (o *OrgClient) DeleteFromApp(ctx context.Context, api string) (*OrgDeleted, error) {
+	var q url.Values
+	if api != "" {
+		q = url.Values{"api": {api}}
+	}
+	var out OrgDeleted
+	return ret(&out, o.t.call(ctx, http.MethodDelete, o.p(""), q, nil, &out))
 }
 
 // SetExternalID sets your own id for a direct child ("" clears it): its

@@ -587,6 +587,13 @@ type NewSubOrg struct {
 	// each API, the level directly below this organization's lowest level
 	// that has one below.
 	Levels map[string][]string `json:"levels,omitempty"`
+	// API is the API (id) the child is made in, on the new organization model.
+	// A key can only use its own APIs; left out, it is the only API the parent
+	// holds levels in. Not together with Levels.
+	API string `json:"api,omitempty"`
+	// Level is the child's level in API; left out, the level directly below
+	// the parent's there.
+	Level string `json:"level,omitempty"`
 	// Invite emails the first admin (a new account gets a single-use link to
 	// choose its password; no password in the email or the answer). Always on for a new account when an organization
 	// creates its child: it never sees a password. Needs a default email channel.

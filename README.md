@@ -382,6 +382,9 @@ keys generated in the test.
 
 ## Changes
 
+- **0.25.0** (2026-12-08): `OrgClient.DeleteFromApp`: on the new organization model a parent's key deletes a child from one app (levels, roles, parent row and access there go; with no app left it is soft-deleted) (qAuth EXA-1003).
+- **0.24.0** (2026-12-08): `NewSubOrg.API` and `.Level` on create: on the new organization model a child is made in one API (`api`, with a key only its own API;
+  left out, the only API the parent holds levels in) at one `level` (left out: directly below the parent's). Callers that send neither keep working (qAuth EXA-1002).
 - **0.23.0** (2026-12-07): `MyOrg.Roles` (`MyOrgRole`) and `Effective.ViaOwner`: under the new organization model an Owner's computed
   power is visible to apps: the built-in Admin of every level the organization holds, marked `ViaOwner` (qAuth EXA-939).
 - **0.22.0** (2026-12-02): `Proof.EmailCode`: after an admin reset of a person's second steps, the first new one also asks

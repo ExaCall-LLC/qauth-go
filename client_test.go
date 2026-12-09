@@ -472,3 +472,20 @@ func TestNewRefusesPlainHTTP(t *testing.T) {
 		}
 	}
 }
+
+// DeleteFromApp sends DELETE /v1/orgs/{id}?api=…
+func TestDeleteFromApp(t *testing.T) {
+	var gotMethod, gotPath, gotQuery string
+	f := newFakeQAuth(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.RawQuery
+		ok(w, map[string]any{"removed": true, "softDeleted": true})
+	})
+	c, _ := newTestClient(t, f.srv.URL)
+	out, err := c.WithKey("qak_x").Org("org1").DeleteFromApp(context.Background(), "api1")
+	if err != nil || !out.Removed || !out.SoftDeleted {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if gotMethod != "DELETE" || gotPath != "/v1/orgs/org1" || gotQuery != "api=api1" {
+		t.Fatalf("%s %s?%s", gotMethod, gotPath, gotQuery)
+	}
+}
