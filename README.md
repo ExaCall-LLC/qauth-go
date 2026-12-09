@@ -382,6 +382,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.26.0** (2026-12-09): `APIKeys.Update` (`UpdateAPIKey`), `APIKeys.Disable` and `APIKeys.Enable`; `APIKey.DisabledAt`, `.DisabledBy` and `.PausedAt` (qAuth EXA-1033).
 - **0.25.0** (2026-12-08): `OrgClient.DeleteFromApp`: on the new organization model a parent's key deletes a child from one app (levels, roles, parent row and access there go; with no app left it is soft-deleted) (qAuth EXA-1003).
 - **0.24.0** (2026-12-08): `NewSubOrg.API` and `.Level` on create: on the new organization model a child is made in one API (`api`, with a key only its own API;
   left out, the only API the parent holds levels in) at one `level` (left out: directly below the parent's). Callers that send neither keep working (qAuth EXA-1002).

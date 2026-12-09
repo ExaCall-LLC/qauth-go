@@ -369,6 +369,15 @@ type APIKey struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+	// DisabledAt and DisabledBy: someone switched the key off by hand
+	// (APIKeys.Disable); it is refused on every use until Enable. Apart from
+	// PausedAt, a system pause.
+	DisabledAt *time.Time `json:"disabledAt,omitempty"`
+	DisabledBy string     `json:"disabledBy,omitempty"`
+	// PausedAt: the key is stopped by the system (its organization was
+	// suspended, or its maker is gone): it is resumed or adopted, never
+	// enabled.
+	PausedAt *time.Time `json:"pausedAt,omitempty"`
 	// CreatedVia is the app whose token minted the key (the organization
 	// API) or the personal token (EXA-626); nil when made in qAuth's
 	// Console or Portal.
@@ -402,6 +411,19 @@ type NewAPIKey struct {
 	Password  string `json:"password,omitempty"`
 	Code      string `json:"code,omitempty"`
 	PhoneCode string `json:"phoneCode,omitempty"`
+}
+
+// UpdateAPIKey changes a key you made. Fields left nil stay as they are.
+// Adding permissions needs the person's confirm (Password, Code,
+// PhoneCode: 403 CONFIRM_NEEDED says which); removing never does.
+type UpdateAPIKey struct {
+	Name *string `json:"name,omitempty"`
+	// Permissions is the key's whole new list of API permission ids (only
+	// your own API's; never powers from an app).
+	Permissions *[]string `json:"permissions,omitempty"`
+	Password    string    `json:"password,omitempty"`
+	Code        string    `json:"code,omitempty"`
+	PhoneCode   string    `json:"phoneCode,omitempty"`
 }
 
 // MintedAPIKey is a new key and its secret, shown ONCE.

@@ -253,6 +253,25 @@ func (x *APIKeys) Revoke(ctx context.Context, keyID string) error {
 	return x.o.t.call(ctx, http.MethodDelete, x.o.p("/api-keys/"+seg(keyID)), nil, nil, nil)
 }
 
+// Update changes the name and permissions of a key your app made. Removing
+// permissions works on the key's next use; adding needs the person's confirm.
+func (x *APIKeys) Update(ctx context.Context, keyID string, u UpdateAPIKey) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.o.t.call(ctx, http.MethodPatch, x.o.p("/api-keys/"+seg(keyID)), nil, u, &out))
+}
+
+// Disable switches a key off: refused on every use, secret and permissions kept.
+func (x *APIKeys) Disable(ctx context.Context, keyID string) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/api-keys/"+seg(keyID)+"/disable"), nil, nil, &out))
+}
+
+// Enable ends a switch-off (never a pause the system made).
+func (x *APIKeys) Enable(ctx context.Context, keyID string) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/api-keys/"+seg(keyID)+"/enable"), nil, nil, &out))
+}
+
 // SSO is company sign-in (OpenID Connect: Entra ID, Google Workspace,
 // Okta...) for emails at the organization's verified domains. Admins only.
 type SSO struct{ o *OrgClient }
