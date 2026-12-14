@@ -175,7 +175,7 @@ func TestWatchAgainstTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	me := c.As("cafe-admin-token").Account
+	me := c.As(liveToken).Account // that app's own token (it may end its own sign-in, EXA-1095)
 	ctx, stop := me.Sessions.Watch(context.Background(), "sess-cafe-admin-1", WatchOptions{ClientID: "cid-live"})
 	defer stop()
 	time.Sleep(300 * time.Millisecond) // the stream is open

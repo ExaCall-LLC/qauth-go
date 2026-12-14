@@ -2,6 +2,7 @@ package qauth
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -135,8 +136,9 @@ func TestDevicesAgainstTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	me := c.As("cafe-admin-token")
-	admin := me
+	// the Omni web app's token (client "omni-web", no sid): its own devices only (EXA-1095)
+	me := c.As(jwtTok(`{"sub":"cafe-admin","client_id":"omni-web"}`))
+	admin := c.As("cafe-admin-token")
 	list, err := me.Account.Devices.List(ctx, seed.App, "laptop-1")
 	if err != nil || len(list.Devices) != 1 || !list.Devices[0].Current || list.Counts[0].Limit != 3 {
 		t.Fatalf("list: %+v %v", list, err)
@@ -175,4 +177,10 @@ func TestDevicesAgainstTheServer(t *testing.T) {
 		t.Fatal("looser accepted")
 	}
 	_, _ = admin.Org(seed.Cafe).SetSessionSettings(ctx, seed.App, OrgSessionSettings{})
+}
+
+// jwtTok: an unsigned JWT-shaped token with these claims, built at run time.
+func jwtTok(claims string) string {
+	b := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	return b(`{"alg":"none"}`) + "." + b(claims) + ".sig"
 }

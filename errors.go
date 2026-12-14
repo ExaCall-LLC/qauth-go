@@ -80,15 +80,17 @@ const (
 	// CodeInvalidArgument: an id was empty, "." or ".."; nothing was sent (Status 0).
 	CodeInvalidArgument = "INVALID_ARGUMENT"
 	// CodeUnavailable: qAuth could not be reached (Status 0).
-	CodeUnavailable    = "UNAVAILABLE"
-	CodeTokenMissing   = "TOKEN_MISSING"
-	CodeTokenMalformed = "TOKEN_MALFORMED"
-	CodeTokenExpired   = "TOKEN_EXPIRED"
-	CodeNotYetValid    = "TOKEN_NOT_YET_VALID"
-	CodeWrongIssuer    = "WRONG_ISSUER"
-	CodeWrongClient    = "WRONG_CLIENT"
-	CodeWrongAudience  = "WRONG_AUDIENCE"
-	CodeBadSignature   = "BAD_SIGNATURE"
+	CodeUnavailable = "UNAVAILABLE"
+	// CodePermissionsNotCarried: an agent token has no permissions claim (RequireAgentPermission).
+	CodePermissionsNotCarried = "PERMISSIONS_NOT_CARRIED"
+	CodeTokenMissing          = "TOKEN_MISSING"
+	CodeTokenMalformed        = "TOKEN_MALFORMED"
+	CodeTokenExpired          = "TOKEN_EXPIRED"
+	CodeNotYetValid           = "TOKEN_NOT_YET_VALID"
+	CodeWrongIssuer           = "WRONG_ISSUER"
+	CodeWrongClient           = "WRONG_CLIENT"
+	CodeWrongAudience         = "WRONG_AUDIENCE"
+	CodeBadSignature          = "BAD_SIGNATURE"
 	// CodeNotAccessToken: an ID token (or another kind of JWT) sent as an access token.
 	CodeNotAccessToken = "NOT_ACCESS_TOKEN"
 	// CodeKeysUnavailable: the issuer's discovery or keys could not be fetched.

@@ -43,13 +43,13 @@ func (p *Person) Orgs(ctx context.Context) (*Page[MyOrg], error) {
 
 // Permissions answers the person's roles and permissions in one app inside
 // one organization (cached like Client.Permissions).
-func (p *Person) Permissions(ctx context.Context, app, org string) (*Effective, error) {
-	return p.c.Permissions(ctx, Token(p.token), app, org)
+func (p *Person) Permissions(ctx context.Context, app, org string, opts ...CheckOption) (*Effective, error) {
+	return p.c.Permissions(ctx, Token(p.token), app, org, opts...)
 }
 
 // Can reports whether the person holds a permission key (see Client.Can).
-func (p *Person) Can(ctx context.Context, app, org, permission string) (bool, error) {
-	return p.c.Can(ctx, Token(p.token), app, org, permission)
+func (p *Person) Can(ctx context.Context, app, org, permission string, opts ...CheckOption) (bool, error) {
+	return p.c.Can(ctx, Token(p.token), app, org, permission, opts...)
 }
 
 // Org is one of the person's organizations. Only members reach it: for
@@ -84,6 +84,26 @@ func (x *PersonalTokens) Create(ctx context.Context, tk NewPersonalToken) (*Mint
 // Revoke ends one of the person's tokens at once.
 func (x *PersonalTokens) Revoke(ctx context.Context, tokenID string) error {
 	return x.t.call(ctx, http.MethodDelete, "/v1/me/tokens/"+seg(tokenID), nil, nil, nil)
+}
+
+// Update edits a personal token (EXA-1083). qAuth's own My account only:
+// with a product's token qAuth answers 403.
+func (x *PersonalTokens) Update(ctx context.Context, tokenID string, u UpdatePersonalToken) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.t.call(ctx, http.MethodPatch, "/v1/me/tokens/"+seg(tokenID), nil, u, &out))
+}
+
+// Disable switches a token off: refused everywhere like a revoked one,
+// secret and end date kept. My account only (403 otherwise).
+func (x *PersonalTokens) Disable(ctx context.Context, tokenID string) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/me/tokens/"+seg(tokenID)+"/disable", nil, nil, &out))
+}
+
+// Enable ends a switch-off; the end date is as it was. My account only.
+func (x *PersonalTokens) Enable(ctx context.Context, tokenID string) (*APIKey, error) {
+	var out APIKey
+	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/me/tokens/"+seg(tokenID)+"/enable", nil, nil, &out))
 }
 
 // Verifications confirm a sensitive action (a transfer, a change of email)
@@ -263,23 +283,36 @@ func (x *Phone) Remove(ctx context.Context, proof Proof) error {
 // Sessions are the person's sign-in sessions.
 type Sessions struct{ t *transport }
 
-// List lists the person's sessions.
+// List lists the sessions your app signed in (the access token's client_id),
+// not the person's others (how many others there are is in the answer's
+// meta.otherSessions, which the ready-made screens show). With a token that
+// names no client the list is empty.
 func (x *Sessions) List(ctx context.Context) (*Page[SessionInfo], error) {
 	return list[SessionInfo](ctx, x.t, "/v1/me/sessions", nil)
 }
 
-// End ends one of the person's sessions.
+// End ends your app's own sign-in on that session (the app's sign-out). Any
+// other session of the person is 403 NOT_YOUR_SESSION: send them to qAuth's
+// /ui/signout page to leave every app.
 func (x *Sessions) End(ctx context.Context, sessionID string) error {
 	return x.t.call(ctx, http.MethodDelete, "/v1/me/sessions/"+seg(sessionID), nil, nil, nil)
 }
 
 // EndAll signs the person out everywhere, here too: their tokens stop
-// working at once. It answers how many sessions ended.
-func (x *Sessions) EndAll(ctx context.Context) (int, error) {
+// working at once. It answers how many sessions ended. From your app the
+// person confirms it's them first: without a proof (or with too little)
+// qAuth answers 403 CONFIRM_NEEDED (the error's Data says what to ask); ask,
+// then call again with the proof (at most one is read). Or send them to
+// qAuth's /ui/signout page.
+func (x *Sessions) EndAll(ctx context.Context, proof ...Proof) (int, error) {
 	var out struct {
 		Count int `json:"count"`
 	}
-	err := x.t.call(ctx, http.MethodDelete, "/v1/me/sessions", nil, nil, &out)
+	var body any
+	if len(proof) > 0 {
+		body = proof[0]
+	}
+	err := x.t.call(ctx, http.MethodDelete, "/v1/me/sessions", nil, body, &out)
 	return out.Count, err
 }
 

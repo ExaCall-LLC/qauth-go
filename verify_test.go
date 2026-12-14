@@ -731,3 +731,114 @@ func TestVerifyCancelledCallerKeepsTheFetch(t *testing.T) {
 		t.Fatalf("the new key was lost with the cancelled caller: %v", err)
 	}
 }
+
+// An MCP server behind qAuth (EXA-1082): the signed token an AI agent got for its resource.
+func TestVerifyAgentTokenForMCPResource(t *testing.T) {
+	const resource = "https://docs.example.com/mcp"
+	v, f, k, _ := setup(t, func(c *VerifierConfig) {
+		c.ClientIDs = nil
+		c.Audiences = []string{resource}
+		c.AcceptAgents = true
+	})
+	agent := func(over map[string]any) map[string]any {
+		c := claimsFor(f, map[string]any{"client_id": "qac_abc", "aud": resource, "act": map[string]any{"sub": "qac_abc"}, "jti": "agt_1"})
+		for k, v := range over {
+			if v == nil {
+				delete(c, k)
+			} else {
+				c[k] = v
+			}
+		}
+		return c
+	}
+	id, err := v.Verify(context.Background(), sign(t, k, agent(nil)))
+	if err != nil || !id.Agent || id.ClientID != "qac_abc" || id.Subject != "user-1" || id.Issuer != f.srv.URL {
+		t.Fatalf("agent token: %+v %v", id, err)
+	}
+	// a client named by an https address (a client ID metadata document) or registered by the tenant's admins is the same
+	const doc = "https://agent.example.com/client.json"
+	if id, err := v.Verify(context.Background(), sign(t, k, agent(map[string]any{"client_id": doc, "act": map[string]any{"sub": doc}}))); err != nil || !id.Agent || id.ClientID != doc {
+		t.Fatalf("a document client's token: %+v %v", id, err)
+	}
+	// another resource's token, and one with no audience, are refused
+	_, err = v.Verify(context.Background(), sign(t, k, agent(map[string]any{"aud": "https://voice.example.com/mcp"})))
+	wantCode(t, err, ErrWrongAudience, 401)
+	_, err = v.Verify(context.Background(), sign(t, k, agent(map[string]any{"aud": nil})))
+	if err == nil {
+		t.Fatal("a token with no audience was accepted")
+	}
+	// a token without the agent marker is checked as always: ClientIDs, which are none here
+	_, err = v.Verify(context.Background(), sign(t, k, agent(map[string]any{"act": nil})))
+	wantCode(t, err, ErrWrongClient, 401)
+	// the marker must name the token's own client
+	_, err = v.Verify(context.Background(), sign(t, k, agent(map[string]any{"act": map[string]any{"sub": "someone-else"}})))
+	wantCode(t, err, ErrWrongClient, 401)
+	// from another issuer: refused before any key is fetched
+	_, err = v.Verify(context.Background(), sign(t, k, agent(map[string]any{"iss": "https://evil.example.com"})))
+	wantCode(t, err, ErrWrongIssuer, 401)
+
+	// without AcceptAgents the same token is a stranger's client
+	plain, _, k2, _ := setup(t, func(c *VerifierConfig) { c.Audiences = []string{resource} })
+	_, err = plain.Verify(context.Background(), sign(t, k2, agent(map[string]any{"iss": plain.cfg.Issuers[0]})))
+	wantCode(t, err, ErrWrongClient, 401)
+
+	// AcceptAgents needs the resource as audience
+	if _, err := NewVerifier(VerifierConfig{Issuers: []string{"https://a.example.com"}, AcceptAgents: true}); err == nil {
+		t.Fatal("AcceptAgents without Audiences was accepted")
+	}
+	for name, iss := range map[string][]string{"none": nil, "two": {"https://a.example.com", "https://b.example.com"}} {
+		if _, err := NewVerifier(VerifierConfig{Issuers: iss, Audiences: []string{"https://m.example.com/mcp"}, AcceptAgents: true}); err == nil {
+			t.Fatalf("AcceptAgents with %s issuers was accepted", name)
+		}
+	}
+}
+
+// EXA-1082 part B: the organization the person chose and their permissions travel in the agent token.
+func TestAgentTokenOrgAndPermissions(t *testing.T) {
+	const resource = "https://docs.example.com/mcp"
+	v, f, k, _ := setup(t, func(c *VerifierConfig) {
+		c.ClientIDs = nil
+		c.Audiences = []string{resource}
+		c.AcceptAgents = true
+	})
+	agent := func(over map[string]any) *Identity {
+		c := claimsFor(f, map[string]any{"client_id": "qac_abc", "aud": resource, "act": map[string]any{"sub": "qac_abc"}, "jti": "agt_1"})
+		for k, v := range over {
+			c[k] = v
+		}
+		id, err := v.Verify(context.Background(), sign(t, k, c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := agent(map[string]any{"org": "org-7", "permissions": []string{"docs:read", "docs:write"}})
+	if id.Org != "org-7" || !id.PermissionsCarried || len(id.Permissions) != 2 {
+		t.Fatalf("claims: %+v", id)
+	}
+	if err := RequireAgentPermission(id, "docs:read"); err != nil {
+		t.Fatalf("held: %v", err)
+	}
+	err := RequireAgentPermission(id, "docs:admin")
+	wantCode(t, err, ErrForbidden, 403)
+	// an empty list is carried: the person holds none
+	none := agent(map[string]any{"org": "org-7", "permissions": []string{}})
+	if !none.PermissionsCarried || len(none.Permissions) != 0 {
+		t.Fatalf("empty list: %+v", none)
+	}
+	wantCode(t, RequireAgentPermission(none, "docs:read"), ErrForbidden, 403)
+	// a missing claim (too long) is not the same as none: a distinct refusal that points to /v1/me/permissions
+	long := agent(map[string]any{"org": "org-7"})
+	if long.PermissionsCarried {
+		t.Fatalf("not carried: %+v", long)
+	}
+	err = RequireAgentPermission(long, "docs:read")
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodePermissionsNotCarried || e.Status != 403 || !strings.Contains(e.Message, "/v1/me/permissions") {
+		t.Fatalf("not carried: %v", err)
+	}
+	// no organization, no agent, no identity: refused
+	wantCode(t, RequireAgentPermission(agent(map[string]any{"permissions": []string{"docs:read"}}), "docs:read"), ErrForbidden, 403)
+	wantCode(t, RequireAgentPermission(nil, "docs:read"), ErrForbidden, 403)
+	wantCode(t, RequireAgentPermission(&Identity{Org: "o", Permissions: []string{"docs:read"}, PermissionsCarried: true}, "docs:read"), ErrForbidden, 403)
+}

@@ -17,6 +17,11 @@ import (
 // testserver_test.go), like the JS SDK's. Caches are off so every call
 // reaches qAuth.
 
+// liveToken is the access token of cafe-admin's sign-in to the app "cid-live" (a
+// JWT naming its client and session, as the engine's do; tools/sdk-testserver
+// knows it): the one token there that may end a session of its own (EXA-1095).
+var liveToken = jwtTok(`{"sub":"cafe-admin","client_id":"cid-live","sid":"sess-cafe-admin-1"}`)
+
 func live(t *testing.T) (*Client, seedInfo) {
 	t.Helper()
 	s := liveSeed(t)
@@ -573,15 +578,26 @@ func TestLiveMyAccount(t *testing.T) {
 	if err := me.Authenticator.Remove(ctx, Proof{Password: pw, Code: "123456"}); err != nil {
 		t.Fatal(err)
 	}
-	ss := must(me.Sessions.List(ctx))(t)
-	if len(ss.Items) != 2 {
+	// a product's token lists and ends only its own client's sessions (EXA-1095): shop-admin's two browser
+	// sessions were signed in by no app here
+	if ss := must(me.Sessions.List(ctx))(t); len(ss.Items) != 0 {
 		t.Fatalf("%+v", ss)
 	}
-	wantStatus(t, me.Sessions.End(ctx, "sess-cafe-admin-1"), 404)
-	if err := me.Sessions.End(ctx, ss.Items[0].ID); err != nil {
-		t.Fatal(err)
+	wantStatus(t, me.Sessions.End(ctx, "sess-shop-admin-1"), 403)
+	wantStatus(t, me.Sessions.End(ctx, "sess-cafe-admin-1"), 404) // another person's
+	// cafe-admin's token of the app "cid-live" (a JWT naming its client)
+	app := c.As(liveToken).Account
+	if ss := must(app.Sessions.List(ctx))(t); len(ss.Items) != 1 || ss.Items[0].ID != "sess-cafe-admin-1" {
+		t.Fatalf("%+v", ss)
 	}
-	if n := must(me.Sessions.EndAll(ctx))(t); n != 1 {
+	wantStatus(t, app.Sessions.End(ctx, "sess-cafe-admin-2"), 403)
+	wantStatus(t, app.Sessions.End(ctx, "sess-shop-admin-1"), 404)
+	// signing out everywhere asks the person to confirm it's them
+	_, err = app.Sessions.EndAll(ctx)
+	wantStatus(t, err, 403)
+	_, err = app.Sessions.EndAll(ctx, Proof{Password: "nope"})
+	wantStatus(t, err, 422)
+	if n := must(me.Sessions.EndAll(ctx, Proof{Password: pw}))(t); n != 2 {
 		t.Fatal(n)
 	}
 }

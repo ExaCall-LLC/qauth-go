@@ -53,6 +53,9 @@ type DeviceList struct {
 		Name    string `json:"name"`
 		Pairing bool   `json:"pairing"`
 	} `json:"apps"`
+	// OtherDevices: from your app, how many more devices the person has on
+	// other apps (not listed, no detail); nil from qAuth's own My account.
+	OtherDevices *int `json:"otherDevices,omitempty"`
 }
 
 // PairingCode is a new pairing code, shown once.
@@ -118,18 +121,26 @@ func (x *Devices) SignOut(ctx context.Context, deviceID string) error {
 // ("" = every app). keep names your own device (your ID token's sid, or
 // its device id) so it stays signed in; "" answers 400 (qAuth never
 // guesses which device is yours: use SignOutAllIncludingCurrent). It
-// answers how many.
-func (x *Devices) SignOutAll(ctx context.Context, typ, app, keep string) (int, error) {
-	return x.signOutAll(ctx, typ, app, keep, false)
+// answers how many. From your app this reaches across apps, so the person
+// confirms it's them: without a proof qAuth answers 403 CONFIRM_NEEDED
+// (SignOut and Update work on your app's own devices only, else 403
+// NOT_YOUR_SESSION; List shows only your app's, the count of the rest is
+// DeviceList.OtherDevices).
+func (x *Devices) SignOutAll(ctx context.Context, typ, app, keep string, proof ...Proof) (int, error) {
+	return x.signOutAll(ctx, typ, app, keep, false, proof)
 }
 
 // SignOutAllIncludingCurrent is SignOutAll that signs the calling device
 // out too.
-func (x *Devices) SignOutAllIncludingCurrent(ctx context.Context, typ, app string) (int, error) {
-	return x.signOutAll(ctx, typ, app, "", true)
+func (x *Devices) SignOutAllIncludingCurrent(ctx context.Context, typ, app string, proof ...Proof) (int, error) {
+	return x.signOutAll(ctx, typ, app, "", true, proof)
 }
 
-func (x *Devices) signOutAll(ctx context.Context, typ, app, keep string, all bool) (int, error) {
+func (x *Devices) signOutAll(ctx context.Context, typ, app, keep string, all bool, proof []Proof) (int, error) {
+	var body any
+	if len(proof) > 0 {
+		body = proof[0]
+	}
 	var out struct {
 		Count int `json:"count"`
 	}
@@ -137,7 +148,7 @@ func (x *Devices) signOutAll(ctx context.Context, typ, app, keep string, all boo
 	if all {
 		q.Set("includeCurrent", "true")
 	}
-	err := x.t.call(ctx, http.MethodDelete, "/v1/me/devices", q, nil, &out)
+	err := x.t.call(ctx, http.MethodDelete, "/v1/me/devices", q, body, &out)
 	return out.Count, err
 }
 
@@ -236,8 +247,16 @@ type SessionSettings struct {
 	SkipPasskeyAutofill bool   `json:"skipPasskeyAutofill"`
 	EmailCodeSignIn     bool   `json:"emailCodeSignIn"`
 	SkipCompanyByDomain bool   `json:"skipCompanyByDomain"`
-	// ReverifyOnReuse: when a reused shared sign-in asks a quick check:
-	// minutes (a JSON number), "always", "never" or "default".
+	// SingleSignOn: when someone is already signed in to another app:
+	// "let_in" (reuse the shared sign-in; ReverifyOnReuse says when they
+	// come back), "quick_check" (ask a quick check every time),
+	// "full_sign_in" (never reuse it) or "" (not chosen: the tenant's
+	// default and ReverifyOnReuse).
+	SingleSignOn string `json:"singleSignOn"`
+	// ReverifyOnReuse: coming back after being away, under "let_in": ask a
+	// quick check after that many minutes (a JSON number), "never", or
+	// "default" (the tenant's rule). "always" is no value of it any more:
+	// qAuth saves it as SingleSignOn "quick_check".
 	ReverifyOnReuse json.RawMessage `json:"reverifyOnReuse,omitempty"`
 	// PasskeyAddFreshness: adding a passkey from the app's own page:
 	// "session" (default) or minutes since the sign-in's second step (a
@@ -248,6 +267,11 @@ type SessionSettings struct {
 	// PersonalTokensFromApp: the app may create a person's personal tokens
 	// for its own API with their token (off by default).
 	PersonalTokensFromApp bool `json:"personalTokensFromApp"`
+	// EmailChannel: the id of one of your own email channels that carries every
+	// email for the app ("" = the default channel). InviterShown: who invitation
+	// and access emails name as the sender: "person" (default), "org" or "none".
+	EmailChannel string `json:"emailChannel,omitempty"`
+	InviterShown string `json:"inviterShown,omitempty"`
 	// Deprecated: retired with the embedded add-a-passkey page (always false).
 	EmbedPasskeyPage bool `json:"embedPasskeyPage"`
 	// Deprecated: retired (always false).
@@ -282,7 +306,11 @@ type OrgSessionSettings struct {
 	// PersonalTokensFromApp: only false (the app may not create this
 	// organization's people's personal tokens).
 	PersonalTokensFromApp *bool `json:"personalTokensFromApp,omitempty"`
-	// ReverifyOnReuse: "always", or fewer minutes (a JSON number) than the app's rule.
+	// SingleSignOn: only "quick_check" (ask this organization's people a
+	// quick check every time) or "full_sign_in".
+	SingleSignOn *string `json:"singleSignOn,omitempty"`
+	// ReverifyOnReuse: fewer minutes (a JSON number) than the app's
+	// "coming back" rule ("always" is saved as SingleSignOn "quick_check").
 	ReverifyOnReuse json.RawMessage `json:"reverifyOnReuse,omitempty"`
 }
 

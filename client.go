@@ -145,23 +145,48 @@ func identityKey(issuer, subject string) string { return "i:" + issuer + "\n" + 
 // Permissions answers the person's roles and permissions in one app inside
 // one organization, kept per person, app and org (see
 // WithPermissionsCache). Errors: 401 when their session is over, 403/404
-// when they are not a member of the org.
-func (c *Client) Permissions(ctx context.Context, who Who, app, org string) (*Effective, error) {
+// when they are not a member of the org. With On(record) the answer is
+// about one record (roles given on it and above; see Effective.Record) and
+// is kept apart from the organization-wide one.
+func (c *Client) Permissions(ctx context.Context, who Who, app, org string, opts ...CheckOption) (*Effective, error) {
+	co := recordOptions(opts)
+	if co.record != "" {
+		if _, _, err := splitRecord(co.record); err != nil {
+			return nil, err
+		}
+	}
 	token, key, err := c.whoKey(ctx, who)
 	if err != nil {
 		return nil, err
 	}
-	e, err := c.perms.load(ctx, key+"p\n"+app+"\n"+org, func() (*Effective, error) {
+	ck := key + "p\n" + app + "\n" + org
+	if co.record != "" {
+		ck += "\nr\n" + co.record
+	}
+	fetch := func() (*Effective, error) {
 		var e Effective
-		q := url.Values{"app": {app}, "org": {org}}
-		return ret(&e, c.bearer(token).call(ctx, http.MethodGet, "/v1/me/permissions", q, nil, &e))
-	}, nil)
+		q := url.Values{"app": {app}, "org": {org}, "record": {co.record}}
+		co.context.addTo(q)
+		t := c.bearer(token)
+		if !co.context.empty() {
+			t = t.vouching()
+		}
+		return ret(&e, t.call(ctx, http.MethodGet, "/v1/me/permissions", q, nil, &e))
+	}
+	var e *Effective
+	if co.context.empty() {
+		e, err = c.perms.load(ctx, ck, fetch, func(e *Effective) bool { return e.Cacheable == nil || *e.Cacheable })
+	} else { // the answer depends on the request: never kept, never shared
+		e, err = fetch()
+	}
 	if err != nil {
 		return nil, err
 	}
 	// a copy: answers are shared through the cache
 	cp := *e
 	cp.Roles, cp.Permissions, cp.OrgPermissions = slices.Clone(e.Roles), slices.Clone(e.Permissions), slices.Clone(e.OrgPermissions)
+	cp.RecordRoles = slices.Clone(e.RecordRoles)
+	cp.Conditional = slices.Clone(e.Conditional)
 	return &cp, nil
 }
 
@@ -169,9 +194,10 @@ func (c *Client) Permissions(ctx context.Context, who Who, app, org string) (*Ef
 // "contacts:read") of the app in the organization. Decide on permission
 // keys, never on role names (roles are data each organization edits). It
 // answers false when qAuth says they are not a member of the org (403/404);
-// a 401 (session over) is an error.
-func (c *Client) Can(ctx context.Context, who Who, app, org, permission string) (bool, error) {
-	e, err := c.Permissions(ctx, who, app, org)
+// a 401 (session over) is an error. With On(record) it asks about that
+// record.
+func (c *Client) Can(ctx context.Context, who Who, app, org, permission string, opts ...CheckOption) (bool, error) {
+	e, err := c.Permissions(ctx, who, app, org, opts...)
 	if err != nil {
 		if s := StatusOf(err); s == http.StatusForbidden || s == http.StatusNotFound {
 			return false, nil
@@ -195,7 +221,17 @@ func (c *Client) Orgs(ctx context.Context, who Who) ([]MyOrg, error) {
 		}
 		return p.Items, nil
 	}, nil)
-	return slices.Clone(orgs), err
+	orgs = slices.Clone(orgs)
+	for i := range orgs { // the kept answer is shared: hand out copies of the claims
+		if orgs[i].Claims != nil {
+			c := make(map[string]map[string]any, len(orgs[i].Claims))
+			for api, m := range orgs[i].Claims {
+				c[api] = cloneJSONMap(m)
+			}
+			orgs[i].Claims = c
+		}
+	}
+	return orgs, err
 }
 
 // Forget drops what is cached about a person (sign-out, a role change you
@@ -265,6 +301,17 @@ type transport struct {
 	header http.Header
 }
 
+// vouching is the transport for a call carrying a request context: a person's
+// bearer call also sends the client's organization key (WithAPIKey) as
+// X-API-Key, so qAuth trusts the ip and attrs. Calls made with a key, or
+// without a configured key, are returned unchanged.
+func (t *transport) vouching() *transport {
+	if t.c == nil || t.c.apiKey == "" || t.header.Get("Authorization") == "" || t.header.Get("X-Api-Key") != "" {
+		return t
+	}
+	return t.withHeader("X-Api-Key", t.c.apiKey)
+}
+
 // withHeader is the transport with one more header (for one request).
 func (t *transport) withHeader(k, v string) *transport {
 	h := t.header.Clone()
@@ -286,7 +333,8 @@ type envelope struct {
 		Fields  map[string][]string `json:"fields"`
 	} `json:"error"`
 	Meta struct {
-		RequestID string `json:"request_id"`
+		RequestID string          `json:"request_id"`
+		Giving    json.RawMessage `json:"giving"`
 	} `json:"meta"`
 }
 

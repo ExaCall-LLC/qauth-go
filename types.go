@@ -59,6 +59,11 @@ type MyOrg struct {
 	// level the organization holds in an app, marked ViaOwner (computed on
 	// every read, never stored). Build contexts from this.
 	Roles []MyOrgRole `json:"roles,omitempty"`
+	// Claims maps an API's id to the claims its mappings pick out of this
+	// organization's and the person's metadata (EXA-1114): only for the APIs
+	// the person uses here (they hold a role there) that have mappings with
+	// values. JSON types are kept (numbers are float64).
+	Claims map[string]map[string]any `json:"claims,omitempty"`
 }
 
 // MyOrgRole is one role of the person in an organization. ViaOwner: held
@@ -82,6 +87,56 @@ type NewAdminResult struct {
 	UserID       string `json:"userId,omitempty"`
 	Invited      bool   `json:"invited"`
 	InvitationID string `json:"invitationId,omitempty"`
+}
+
+// What happens to the current admins when the new admin first signs in.
+const (
+	HandoverRemove = "remove" // they leave the organization
+	HandoverMember = "member" // they stay as ordinary members
+)
+
+// NewHandover starts an admin handover (EXA-1100). Outgoing: "all" or empty
+// (every current admin) or one admin's user id. Then: HandoverRemove or
+// HandoverMember. Invite emails a new account a link to choose a password.
+type NewHandover struct {
+	Email    string `json:"email"`
+	Invite   bool   `json:"invite,omitempty"`
+	Outgoing string `json:"outgoing,omitempty"`
+	Then     string `json:"then"`
+}
+
+// Handover is one admin handover: Status is awaiting_approval (a second Owner
+// must approve taking an Owner out), offered (NewUserID has an account and
+// must accept first), pending (waiting for NewUserID's first sign-in after
+// accepting), completing, completed, cancelled or expired.
+type Handover struct {
+	ID             string     `json:"id"`
+	OrgID          string     `json:"orgId"`
+	NewUserID      string     `json:"newUserId"`
+	NewEmail       string     `json:"newEmail"`
+	Outgoing       []string   `json:"outgoing"`
+	OutgoingEmails []string   `json:"outgoingEmails"`
+	AllAdmins      bool       `json:"allAdmins"`
+	Then           string     `json:"then"`
+	Status         string     `json:"status"`
+	NeedsAccept    bool       `json:"needsAccept,omitempty"`
+	AcceptedAt     *time.Time `json:"acceptedAt,omitempty"`
+	ApprovedBy     string     `json:"approvedBy,omitempty"`
+	StartedBy      string     `json:"startedBy"`
+	StartedAt      time.Time  `json:"startedAt"`
+	ExpiresAt      time.Time  `json:"expiresAt"`
+	EndedAt        *time.Time `json:"endedAt,omitempty"`
+	Result         string     `json:"result,omitempty"`
+}
+
+// HandoverStarted is the answer to starting a handover. InitialAdminPassword
+// (a new account made with the tenant's right, not invited) is shown once.
+type HandoverStarted struct {
+	Handover             Handover `json:"handover"`
+	AdminExisting        bool     `json:"adminExisting"`
+	InitialAdminPassword string   `json:"initialAdminPassword,omitempty"`
+	Invited              bool     `json:"invited"`
+	Warnings             []string `json:"warnings,omitempty"`
 }
 
 // OrgLevels is an organization's levels in each API (API id -> level ids).
@@ -111,6 +166,19 @@ type Effective struct {
 	Permissions []string `json:"permissions"`
 	// OrgPermissions are qAuth's organization-management permission keys.
 	OrgPermissions []string `json:"orgPermissions"`
+	// Record is the record this answer is about ("type:id"), when asked
+	// with On; Roles and Permissions then count roles given on it and above.
+	Record string `json:"record,omitempty"`
+	// RecordRoles are the roles held on the record, each with where it was
+	// given (a record higher up, or "organization").
+	RecordRoles []RecordRole `json:"recordRoles,omitempty"`
+	// Conditional lists permissions that a conditional grant would give if
+	// the request context (Context) supplied what Needs names.
+	Conditional []RecordConditional `json:"conditional,omitempty"`
+	// Cacheable false: a grant on the record has dates or a schedule, so
+	// the answer may change with the time alone; the client doesn't keep it
+	// (nil: it may be kept).
+	Cacheable *bool `json:"cacheable,omitempty"`
 }
 
 // Has reports whether the person holds the app permission key.
@@ -147,8 +215,13 @@ type Org struct {
 	// Deprecated: LevelID is always empty (levels are per API: OrgClient.Levels).
 	LevelID string `json:"levelId,omitempty"`
 	// LevelName: the organization's level name when it is the same in every API it has levels in.
-	LevelName string    `json:"levelName,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	LevelName string `json:"levelName,omitempty"`
+	// AdminCount: how many admins it has (the new model: Owners and Admins).
+	// HasAdmin false is "No admin yet": an organization your tenant created
+	// before its admin was known; the tenant adds the first admin.
+	AdminCount int       `json:"adminCount"`
+	HasAdmin   bool      `json:"hasAdmin"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // OrgSettings are an organization's settings (admins).
@@ -242,21 +315,25 @@ type AddedMember struct {
 
 // Invitation is an invitation to an organization.
 type Invitation struct {
-	ID            string     `json:"id"`
-	OrgID         string     `json:"orgId"`
-	Email         string     `json:"email"`
-	Role          Role       `json:"role"`
-	RoleIDs       []string   `json:"roleIds,omitempty"`
-	AppID         string     `json:"appId,omitempty"`
-	ReturnURL     string     `json:"returnUrl,omitempty"`
-	Status        string     `json:"status"` // pending | accepted | revoked | locked
-	Expired       bool       `json:"expired"`
-	InvitedBy     string     `json:"invitedBy"`
-	InvitedByName string     `json:"invitedByName,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	ExpiresAt     time.Time  `json:"expiresAt"`
-	AcceptedBy    string     `json:"acceptedBy,omitempty"`
-	AcceptedAt    *time.Time `json:"acceptedAt,omitempty"`
+	ID            string   `json:"id"`
+	OrgID         string   `json:"orgId"`
+	Email         string   `json:"email"`
+	Role          Role     `json:"role"`
+	RoleIDs       []string `json:"roleIds,omitempty"`
+	AppID         string   `json:"appId,omitempty"`
+	ReturnURL     string   `json:"returnUrl,omitempty"`
+	Status        string   `json:"status"` // pending | accepted | revoked | locked
+	Expired       bool     `json:"expired"`
+	InvitedBy     string   `json:"invitedBy"`
+	InvitedByName string   `json:"invitedByName,omitempty"`
+	// FromAppID and AppName: the web or mobile app the invitation is sent as
+	// (its branding, sign-in address and email channel).
+	FromAppID  string     `json:"fromAppId,omitempty"`
+	AppName    string     `json:"appName,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	AcceptedBy string     `json:"acceptedBy,omitempty"`
+	AcceptedAt *time.Time `json:"acceptedAt,omitempty"`
 }
 
 // NewInvitation invites a person.
@@ -421,9 +498,29 @@ type UpdateAPIKey struct {
 	// Permissions is the key's whole new list of API permission ids (only
 	// your own API's; never powers from an app).
 	Permissions *[]string `json:"permissions,omitempty"`
-	Password    string    `json:"password,omitempty"`
-	Code        string    `json:"code,omitempty"`
-	PhoneCode   string    `json:"phoneCode,omitempty"`
+	// ExpiresAt moves the end date (EXA-1083): earlier always; later needs
+	// the confirm, stays within the API's limit from now for a key your app
+	// made, and is refused for a key that already expired (409 KEY_EXPIRED).
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// NoExpiry takes the end date away (not for a key made from an app).
+	NoExpiry  bool   `json:"noExpiry,omitempty"`
+	Password  string `json:"password,omitempty"`
+	Code      string `json:"code,omitempty"`
+	PhoneCode string `json:"phoneCode,omitempty"`
+}
+
+// UpdatePersonalToken changes a personal token (EXA-1083). Fields left nil
+// stay. Giving more (a permission, a later end date, NoExpiry) needs the
+// person's confirm; taking away never does. Only qAuth's own My account may
+// call it: with a product's token qAuth answers 403.
+type UpdatePersonalToken struct {
+	Name        *string    `json:"name,omitempty"`
+	Permissions *[]string  `json:"permissions,omitempty"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	NoExpiry    bool       `json:"noExpiry,omitempty"`
+	Password    string     `json:"password,omitempty"`
+	Code        string     `json:"code,omitempty"`
+	PhoneCode   string     `json:"phoneCode,omitempty"`
 }
 
 // MintedAPIKey is a new key and its secret, shown ONCE.
@@ -596,8 +693,14 @@ func (q AuditQuery) values() url.Values {
 
 // NewSubOrg creates a child organization.
 type NewSubOrg struct {
-	Name       string `json:"name"`
-	AdminEmail string `json:"adminEmail"`
+	Name string `json:"name"`
+	// AdminEmail is the child's first admin (optional): left out, the child
+	// has no admin, no invitation and no email (add one later, as the
+	// tenant). Anyone's email, yours too.
+	AdminEmail string `json:"adminEmail,omitempty"`
+	// NoAdmin is the explicit form of leaving AdminEmail out; not together
+	// with an AdminEmail.
+	NoAdmin bool `json:"noAdmin,omitempty"`
 	// Deprecated: LevelID (the old single level) is refused when set: give Levels.
 	LevelID string `json:"levelId,omitempty"`
 	// IsolatedDirectory: its own new account pool, chosen here only.
@@ -605,7 +708,10 @@ type NewSubOrg struct {
 	// ExternalID is your own id for the child (optional): unique in your
 	// tenant, at most 200 characters.
 	ExternalID string `json:"externalId,omitempty"`
-	// Levels per API (API id -> ids of that API's own levels). Left out: in
+	// Levels per API (API id -> ids of that API's own levels), each directly
+	// below one of this organization's levels (new organization model: or
+	// below another level the child holds, a chain with no gaps; this
+	// organization has rights over the chain's top only). Left out: in
 	// each API, the level directly below this organization's lowest level
 	// that has one below.
 	Levels map[string][]string `json:"levels,omitempty"`
@@ -881,6 +987,12 @@ type KeyCheck struct {
 	Valid bool `json:"valid"`
 	// Key is set when Valid: whose key it is and what it may do.
 	Key *KeyInfo `json:"key,omitempty"`
+	// Claims are the API's claim mappings applied to the key's organization
+	// (a personal token: and its person): the values your tenant keeps as
+	// metadata, under the claim names it chose. Set (possibly empty) when
+	// ValidateKey named an app (ValidateKeyOptions.App); nil otherwise. JSON
+	// types are kept (numbers are float64). Read-only: a copy per call.
+	Claims map[string]any `json:"claims,omitempty"`
 }
 
 // KeyInfo describes a valid API key.
@@ -918,6 +1030,9 @@ func KeyMay(check KeyCheck, apiID, permission string) bool {
 
 // clone copies the check deeply (answers are shared through the cache).
 func (k KeyCheck) clone() KeyCheck {
+	if k.Claims != nil {
+		k.Claims = cloneJSONMap(k.Claims)
+	}
 	if k.Key == nil {
 		return k
 	}
@@ -940,4 +1055,27 @@ func (k KeyCheck) clone() KeyCheck {
 	}
 	k.Key = &ki
 	return k
+}
+
+// cloneJSONMap copies a decoded JSON object deeply.
+func cloneJSONMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneJSON(v)
+	}
+	return out
+}
+
+func cloneJSON(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = cloneJSON(x[i])
+		}
+		return out
+	}
+	return v
 }

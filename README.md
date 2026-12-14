@@ -138,6 +138,8 @@ if err != nil { qauth.WriteError(w, err); return }   // qAuth unreachable, rate 
 if !check.Valid { http.Error(w, "bad key", 401); return }
 if !qauth.KeyMay(check, apiID, "contacts:read") { http.Error(w, "not allowed", 403); return }
 // check.Key: ID, Name, Kind (m2m | pat), Owner{Type, ID}, OrgID, TenantID, Apps, Permissions, ExpiresAt
+// check.Claims: what the API's claim mappings pick out of the key's organization's metadata
+// (a personal token: and its person's), e.g. check.Claims["crm_id"]; set when App is named
 ```
 
 A revoked, expired or unknown key is `Valid: false` with no error.
@@ -176,7 +178,7 @@ err = me.Account.RemovePasskey(ctx, passkeyID, qauth.Proof{Password: pw, Code: "
 // sessions
 ss, err := me.Account.Sessions.List(ctx)
 err = me.Account.Sessions.End(ctx, sessionID)
-n, err := me.Account.Sessions.EndAll(ctx)                   // signs out everywhere
+n, err := me.Account.Sessions.EndAll(ctx, qauth.Proof{Password: pw}) // signs out everywhere; the person confirms it's them (403 CONFIRM_NEEDED)
 st, err := me.Account.Sessions.State(ctx, sid, clientID)    // idle rules and seconds left
 st, err = me.Account.Sessions.Activity(ctx, sid, clientID)  // "still here", at most once a minute
 // instant sign-out: a context that ends the moment the session does (run websockets/streams under it)
@@ -294,6 +296,52 @@ err = org.Design.Reset(ctx, "")                  // inherit again
 Lists answer `*Page[T]{Items, Pagination}`. Admins manage the organization; managers manage people
 (never the admin role); members read.
 
+## Records (roles on one record)
+
+A record is `"type:id"` in your app's own tree (workspace, project, ...). A role given on a record counts
+on everything below it.
+
+```go
+org := client.WithKey(orgAPIKey).Org(orgID)         // or client.As(accessToken).Org(orgID)
+
+_, err := org.Records.Put(ctx, "workspace:ws_1")
+_, err = org.Records.Put(ctx, "project:p_1", qauth.Parent("workspace:ws_1"))
+created, err := org.Records.Access.Grant(ctx, "project:p_1", qauth.User(userID), "Builder")
+rows, err := org.Records.Access.List(ctx, "project:p_1")            // incl. inherited roles
+rows, giving, err := org.Records.Access.ListGiving(ctx, "project:p_1") // + giving.MayGive: roles the caller may give (and `Within` conditions), giving.CanGive
+removed, err := org.Records.Access.Revoke(ctx, "project:p_1", qauth.User(userID), "Builder")
+gone, err := org.Records.Delete(ctx, "workspace:ws_1", qauth.Cascade()) // ["workspace:ws_1", "project:p_1"]
+
+// may this person do it on this record? (kept apart from the organization-wide answer)
+ok, err := client.Can(ctx, id, appID, orgID, "project:write", qauth.On("project:p_1"))
+eff, err := client.As(accessToken).Permissions(ctx, appID, orgID, qauth.On("project:p_1")) // eff.RecordRoles
+
+// a key asks for a person; Lookup pages through the ids they may read
+res, err := org.Records.Check(ctx, []qauth.RecordCheck{{Permission: "project:read", Record: "project:p_1"}}, qauth.As(qauth.User(userID)))
+page, err := org.Records.Lookup(ctx, "project", "project:read", qauth.As(qauth.User(userID)), qauth.Limit(50))
+next, err := org.Records.Lookup(ctx, "project", "project:read", qauth.As(qauth.User(userID)), qauth.Cursor(page.NextCursor))
+```
+
+Conditions limit when a role counts (time window, weekly schedule, IP ranges, a CEL rule over attributes).
+What qAuth cannot know about a request, the IP and attributes, you pass as a `Context`. IP and rule conditions need your backend's org key on the call; from a browser they never pass. (A person-token call with a `Context` also sends the client's `WithAPIKey` key as `X-API-Key`; without one, qAuth ignores the context and a false result carries `needs: ["trusted_context"]`, `qauth.NeedTrustedContext`.)
+
+```go
+until := time.Now().Add(8 * time.Hour)
+g, err := org.Records.Access.GrantWith(ctx, "project:p_1", qauth.User(userID), "Builder", qauth.WithConditions(qauth.RecordConditions{
+	ValidUntil: &until,
+	Schedule:   &qauth.RecordSchedule{TimeZone: "Asia/Riyadh", Windows: []qauth.RecordWindow{{Days: []string{"sun", "mon", "tue", "wed", "thu"}, From: "08:00", To: "17:00"}}},
+	IPRanges:   []string{"203.0.113.0/24"},
+	Rule:       `attrs.clearance >= 2`,
+})) // g.Created, g.Conditions (as stored)
+
+rc := qauth.RecordContext{IP: "203.0.113.7", Attrs: map[string]any{"clearance": 3}}
+res, err := org.Records.Check(ctx, checks, qauth.Context(rc))            // res[i].Needs: "ip", "attrs.clearance" when false for lack of context
+ok, err := client.Can(ctx, id, appID, orgID, "project:write", qauth.On("project:p_1"), qauth.Context(rc)) // never cached
+```
+
+`qauth.InApp(apiID)` picks the API whose record types apply when qAuth cannot tell. A malformed record
+(not `type:id`) is refused before anything is sent.
+
 ## App definition files (the `qauth` command)
 
 An app's authorization model can live in its own repository as `qauth.app.yaml`
@@ -306,7 +354,7 @@ qauth plan qauth.app.yaml                 # what would change (nothing is change
 qauth apply qauth.app.yaml --apply        # make the changes (add --prune to remove what the file dropped)
 ```
 
-`QAUTH_API_URL` defaults to `https://auth.qapps.dev`. Flags: `--apply`, `--prune`, `--plan-hash`, `--json`, `--source`,
+`QAUTH_API_URL` is your qAuth's address (set it on a self-hosted install; unset, it is ExaCall's hosted qAuth, `https://auth.qapps.dev`). Flags: `--apply`, `--prune`, `--plan-hash`, `--json`, `--source`,
 `--path`, `--commit`, `--ref` (read from GitHub Actions, Woodpecker CI or git when not given). Exit codes:
 0 done (dry run, applied, nothing to do), 1 refused or failed (the plan says why), 2 a usage mistake
 (no key, no file), 3 qAuth refused the key or could not be reached. It prints the same plan as
@@ -320,6 +368,27 @@ sc, err := qauth.NewSetupClient(qauth.DefaultSetupURL, os.Getenv("QAUTH_SETUP_KE
 res, err := sc.Plan(ctx, qauth.SetupRequest{Content: string(file), Source: "github.com/acme/shop", Commit: sha})
 fmt.Print(res.Text) // res.Result: dry-run | applied | no-changes | refused | failed
 ```
+
+## Backend for frontend (the BFF kit)
+
+`NewBFF` keeps a browser app's tokens on your server: sign-in with PKCE, a server session behind one HttpOnly `__Host-` cookie, single-flight refresh, logout (with `id_token_hint`), back-channel logout, and a forwarder that calls your product APIs with the person's access token. It is the Go twin of the TypeScript `createBff`, on plain `net/http`.
+
+```go
+bff, err := qauth.NewBFF(qauth.BFFConfig{
+	Issuer: "https://acme.qapps.dev", ClientID: clientID, ClientSecret: secret, // secret empty: a public client
+	RedirectURI: "https://portal.example.com/auth/callback",
+	Store:       store, // qauth.SessionStore (Redis, a database); &qauth.MemoryStore{} is for development
+})
+api, err := bff.Forwarder(qauth.ForwardConfig{
+	Mount:     "/api",
+	Upstreams: map[string]qauth.Upstream{"qphone": {BaseURL: "https://api.exacall.com/qphone", Paths: []*regexp.Regexp{regexp.MustCompile(`^/v1/.*$`)}}},
+})
+mux.Handle("/auth/", bff.Handler("/auth")) // login, callback, POST logout, me, POST backchannel-logout
+mux.Handle("/api/", api)
+mux.Handle("/profile", bff.RequireSession(profileHandler)) // qauth.SessionFrom(r.Context())
+```
+
+The session's access token is a method (`s.AccessToken()`), so it never shows up in `fmt`, `slog` or JSON. With several instances give the store a `Lock` (`LockingStore`) so two never spend the same refresh token. Everything, with the options and the rules, is in [Backend for frontend](https://auth.qapps.dev/docs/backend-for-frontend).
 
 ## Errors
 
@@ -382,6 +451,21 @@ keys generated in the test.
 
 ## Changes
 
+- **0.42.0** (2026-12-14): a child organization needs no admin (qAuth EXA-1136). `NewSubOrg.AdminEmail` is optional (left out: no admin, no invitation, no email, `Invited` false) and `SubOrgs.ByExternalID` finds a direct child by your own id for it. Additions only.
+- **0.41.0** (2026-12-13): claims from your tenant's metadata (qAuth EXA-1114). `KeyCheck.Claims` (what the API's claim mappings pick out of the key's organization's metadata, and for a personal token its person's; set, possibly empty, when `ValidateKeyOptions.App` is named) and `MyOrg.Claims` (API id -> claims, for the APIs the person uses in that organization). JSON types are kept (numbers are float64); you get a copy of the kept answer. Tenants set the metadata and the mappings in the Console, the tenant API or the app definition file (`settings.claims`). Upgrade notes: [Versioning](../../docs/versioning.md).
+- **0.40.0** (2026-12-13): app-branded invitation and access emails (qAuth EXA-1113). `Invitation.FromAppID` and `AppName` say which web or mobile app an invitation is sent as; `SessionSettings.EmailChannel` and `InviterShown` set the app's own email channel and who the emails name. Additive: send the settings you read back, as before.
+- **0.39.0** (2026-12-13): hand over an organization's admin role (qAuth EXA-1100). `org.Handovers.Start(ctx, NewHandover{Email, Then: HandoverRemove | HandoverMember, Outgoing})`, `List(ctx, open)` and `Cancel(ctx, id)`; types `NewHandover`, `Handover`, `HandoverStarted`. The new admin joins as a member now and becomes the admin when they first sign in; nothing changes for the current admins until then. Signed-in admins only (a key gets 403). Additive. The named person with an account must accept first (a pending item in My account or an emailed link), a handover can wait for a second Owner (`awaiting_approval`, `offered`).
+- **0.38.0** (2026-12-13): `Org.AdminCount` and `Org.HasAdmin` (qAuth EXA-1099): how many admins an organization has; `HasAdmin` false is "No admin yet", an organization your tenant created before its admin was known. Additive: existing calls compile unchanged.
+- **0.37.0** (2026-12-13): "when someone is already signed in to another app" and "coming back after being away" are two settings again (qAuth EXA-1105). `SessionSettings.SingleSignOn` (`let_in`, `quick_check` = a quick check every time, `full_sign_in`, or `""` = not chosen) and `OrgSessionSettings.SingleSignOn` (`quick_check` or `full_sign_in`); `ReverifyOnReuse` is "coming back" under `let_in` (minutes, `"never"`, `"default"`), and `"always"` is saved as `SingleSignOn` `quick_check`. Upgrade notes: [Versioning](../../docs/versioning.md).
+- **0.36.0** (2026-12-12): a product's token may end only its own sessions and devices (qAuth EXA-1095). `Devices.List` shows only your app's devices (`DeviceList.OtherDevices` counts the rest), `Devices.SignOut` and `Update` work on your app's own devices only (403 `NOT_YOUR_SESSION`), and `Devices.SignOutAll` / `SignOutAllIncludingCurrent` take the person's optional `Proof` (403 `CONFIRM_NEEDED` without it). `Sessions.List` lists only the sessions your app signed in (the access token's `client_id`; the count of the person's others, no detail, is in the answer's `meta.otherSessions`), and `Sessions.End` ends your app's own sign-in on that session: any other session of the person is 403 `NOT_YOUR_SESSION`, as for a token that names no client (an opaque token). `Sessions.EndAll(ctx, proof...)` takes an optional `Proof`: from your app without one qAuth answers 403 `CONFIRM_NEEDED` (the error's data says what to ask), or send the person to qAuth's `/ui/signout` page. qAuth's own My account is unchanged.
+- **0.35.0** (2026-12-11): AI agents of any person of a tenant (qAuth EXA-1082, part B). `Identity` has `Org` (the organization the person chose when they let the agent in), `Permissions` (their permissions in your API there, the token's `permissions` claim) and `PermissionsCarried` (false when qAuth left the list out because it is over 2048 bytes: ask `GET /v1/me/permissions` with the agent's token). New `RequireAgentPermission(id, perm)`: nil, a 403 `FORBIDDEN`, or a 403 `PERMISSIONS_NOT_CARRIED` (`CodePermissionsNotCarried`). Agent tokens last at most ten minutes and qAuth re-checks the person on every refresh. Agents approved before this (no organization) get `invalid_grant` on refresh and must be approved again.
+- **0.34.0** (2026-12-11): edit and switch off keys and tokens (qAuth EXA-1083). `UpdateAPIKey` takes `ExpiresAt` and `NoExpiry` (earlier always works; later or none needs the confirm fields; an ended key is never extended: 409 `KEY_EXPIRED`). New `PersonalTokens.Update` (`UpdatePersonalToken`), `Disable` and `Enable`: only qAuth's own My account may call them; with a product's token qAuth answers 403. `APIKey.DisabledAt`/`DisabledBy` already told a key was switched off.
+- **0.33.0** (2026-12-11): the BFF kit (qAuth EXA-1085), the Go twin of the TypeScript `createBff`: `NewBFF(BFFConfig)` with `Login`, `LoginWith`, `Callback`, `Logout`, `Me`, `BackChannelLogout` and `Handler(basePath)`; `GetSession`, `GetSessionNoRefresh`, `RequireSession` (middleware) with `SessionFrom`, `AccessTokenFor`; `Forwarder(ForwardConfig)` to product APIs (`Upstream`); `SessionStore`, `LockingStore`, `MemoryStore`; `SafeReturnTo`; `Verifier.VerifySigned`. Sign-in with PKCE, server sessions behind an HttpOnly `__Host-` cookie, single-flight refresh, logout with `id_token_hint`, back-channel logout. `ForwardConfig.MaxResponseBytes` caps answers that are not event streams (default 10 MiB, else 502); `Upstream.Paths` patterns must be anchored (`^...$`). Additive: existing calls compile unchanged. See [Backend for frontend](https://auth.qapps.dev/docs/backend-for-frontend).
+- **0.32.0** (2026-12-11): MCP servers behind qAuth (qAuth EXA-1082): `VerifierConfig.AcceptAgents` accepts the signed access tokens AI agents get for your MCP server (an `act` claim naming the token's own client; `ClientIDs` may then be empty), with exactly one pinned issuer and `Audiences` (your MCP server's address) required; `Identity.Agent` says which kind it was. Other tokens are checked as before. See [Put your MCP server behind qAuth](https://auth.qapps.dev/docs/mcp-servers).
+- **0.31.0** (2026-12-10): record grant conditions and request context (qAuth EXA-1047): `WithConditions(RecordConditions{ValidFrom, ValidUntil, Schedule, IPRanges, Rule})` on `Access.Grant`, `Access.GrantWith` (answers `RecordGrant` with the stored conditions); `RecordAccess.Conditions` and `.Expired`; `Context(RecordContext{IP, Attrs})` on `Records.Check`, `Records.Lookup`, `Permissions` and `Can` (a call with a context is never cached); `RecordCheckResult.Needs`, `Effective.Conditional` (`RecordConditional`), `RecordRole.Conditions`; `Access.ListGiving` answers the rows plus `RecordGiving` (`Roles`, `MayGive` of `RecordMayGive{Role, Within}`, `CanGive`) from the envelope's `meta.giving`. `Effective.Cacheable` (false: a role on the record has dates or a schedule, so `Permissions` and `Can` don't keep that answer). `CheckOption` is now an alias of `RecordOption`. Existing calls compile unchanged.
+- **0.30.0** (2026-12-10): doc comments only: on the new organization model a child may hold a chain of levels (its top directly below one of the parent's), and the parent has rights over the top only (qAuth EXA-1056). No behaviour change.
+- **0.28.0** (2026-12-10): records (qAuth EXA-1047): `OrgClient.Records` (`Put`, `Get`, `Delete`, `Check`, `Lookup`, `Access.List/Grant/Revoke`) with the options `Parent`, `Cascade`, `As`, `Limit`, `Cursor`, `InApp` and the subjects `User`, `Key`; `Permissions` and `Can` (client and person) take `On(record)`; `Effective.Record` and `.RecordRoles`. Existing calls compile unchanged.
+- **0.27.0** (2026-12-09): the `qauth` command's help says `QAUTH_API_URL` is your qAuth's address (the hosted one is only what an unset variable falls back to). No behaviour change (qAuth EXA-995).
 - **0.26.0** (2026-12-09): `APIKeys.Update` (`UpdateAPIKey`), `APIKeys.Disable` and `APIKeys.Enable`; `APIKey.DisabledAt`, `.DisabledBy` and `.PausedAt` (qAuth EXA-1033).
 - **0.25.0** (2026-12-08): `OrgClient.DeleteFromApp`: on the new organization model a parent's key deletes a child from one app (levels, roles, parent row and access there go; with no app left it is soft-deleted) (qAuth EXA-1003).
 - **0.24.0** (2026-12-08): `NewSubOrg.API` and `.Level` on create: on the new organization model a child is made in one API (`api`, with a key only its own API;

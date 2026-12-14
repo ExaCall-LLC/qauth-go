@@ -36,11 +36,18 @@ type OrgClient struct {
 	Branding *OrgBranding
 	// Design is the organization's sign-in page design (layout, side panel).
 	Design *OrgDesign
+	// Records are the organization's records (workspace, project, ...) and
+	// who holds which role on each.
+	Records *Records
+	// Handovers hand the admin role to someone new (the organization's
+	// admins, signed in).
+	Handovers *Handovers
 }
 
 func newOrgClient(t *transport, id string) *OrgClient {
 	o := &OrgClient{ID: id, t: t}
 	o.Members = &Members{o}
+	o.Handovers = &Handovers{o}
 	o.Invitations = &Invitations{o}
 	o.Roles = &OrgRoles{o}
 	o.Assignments = &Assignments{o}
@@ -50,6 +57,8 @@ func newOrgClient(t *transport, id string) *OrgClient {
 	o.SubOrgs = &SubOrgs{o}
 	o.Branding = &OrgBranding{o}
 	o.Design = &OrgDesign{o}
+	o.Records = &Records{o: o}
+	o.Records.Access = &RecordAccessClient{o.Records}
 	return o
 }
 
@@ -302,10 +311,18 @@ func (x *SubOrgs) List(ctx context.Context) (*Page[Org], error) {
 	return list[Org](ctx, x.o.t, x.o.p("/suborgs"), nil)
 }
 
+// ByExternalID finds a direct child by your own id for it (the ExternalID
+// it was created with): the matching child as a list of one, or an empty
+// list. It shows only what List shows you, never another parent's child.
+func (x *SubOrgs) ByExternalID(ctx context.Context, externalID string) (*Page[Org], error) {
+	return list[Org](ctx, x.o.t, x.o.p("/suborgs"), url.Values{"externalId": {externalID}})
+}
+
 // Create creates a direct child organization (inheriting directory and app
-// access unless isolated). Its first admin may be anyone, you too: an
-// existing account is added as it is; a new one is emailed (Invited) and no
-// password comes back.
+// access unless isolated). Its first admin (AdminEmail) is optional: left
+// out, the child has no admin, nothing is emailed and Invited is false.
+// With one, it may be anyone, you too: an existing account is added as it
+// is; a new one is emailed (Invited) and no password comes back.
 //
 // With IdempotencyKey, a retry is safe: the same key and the same request
 // within qAuth's window (24 hours by default) answer the same child, never
@@ -376,7 +393,10 @@ func (o *OrgClient) SetExternalID(ctx context.Context, externalID string) (*Org,
 }
 
 // SetLevels sets a direct child's levels in one API, from its parent: the
-// same rule as creating it (each level directly below one of the parent's).
+// same rule as creating it (each level directly below one of the parent's;
+// on the new organization model also directly below another level the child
+// holds, a chain whose top sits below the parent's, unless the API's setting
+// turns that off).
 // Refused when a child of the child, or someone holding a role of a level
 // taken away, would be left without it, and for the child's last level.
 func (o *OrgClient) SetLevels(ctx context.Context, apiID string, levelIDs []string) (*OrgLevels, error) {
@@ -453,4 +473,33 @@ func (x *OrgDesign) AddPicture(ctx context.Context, data []byte) (*DesignFile, e
 	var out DesignFile
 	body := map[string]string{"data": base64.StdEncoding.EncodeToString(data)}
 	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/design/files"), nil, body, &out))
+}
+
+// Handovers hand an organization's admin role over to someone new (EXA-1100).
+// Signed-in people only: a key is always refused (403).
+type Handovers struct{ o *OrgClient }
+
+// Start names the new admin and what happens to the current ones. The person
+// joins as an ordinary member now; nothing changes for the current admins
+// until the new admin first signs in (then the new admin is made an admin
+// first, and the outgoing admins leave or become members). It expires after
+// 7 days and can be cancelled while it waits.
+func (x *Handovers) Start(ctx context.Context, h NewHandover) (*HandoverStarted, error) {
+	var out HandoverStarted
+	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/handovers"), nil, h, &out))
+}
+
+// List lists the handovers, newest first; open true: only those still waiting.
+func (x *Handovers) List(ctx context.Context, open bool) (*Page[Handover], error) {
+	q := url.Values{}
+	if open {
+		q.Set("status", "open")
+	}
+	return list[Handover](ctx, x.o.t, x.o.p("/handovers"), q)
+}
+
+// Cancel cancels a handover that is still waiting (409 once it ran or ended).
+func (x *Handovers) Cancel(ctx context.Context, id string) (*Handover, error) {
+	var out Handover
+	return ret(&out, x.o.t.call(ctx, http.MethodDelete, x.o.p("/handovers/"+seg(id)), nil, nil, &out))
 }

@@ -6,8 +6,8 @@
 //	qauth apply [file] --apply    # make the changes
 //	qauth apply [file] --apply --plan-hash <hash>   # only the reviewed plan
 //
-// Environment: QAUTH_SETUP_KEY (required), QAUTH_API_URL (default
-// https://auth.qapps.dev). Flags: --apply, --prune, --plan-hash, --source,
+// Environment: QAUTH_SETUP_KEY (required), QAUTH_API_URL (your qAuth's
+// address; unset, ExaCall's hosted https://auth.qapps.dev). Flags: --apply, --prune, --plan-hash, --source,
 // --path, --commit, --ref, --json, --format text|markdown. Exit codes: 0 done (dry run, applied, nothing to
 // do), 1 refused or failed (the plan says why), 2 a usage or setup mistake
 // (no key, no file, bad flag), 3 qAuth refused the key or could not be
@@ -43,9 +43,9 @@ const usage = `Usage: qauth plan|apply [file] [--apply] [--prune] [--json]
                [--source REPO] [--path PATH] [--commit SHA] [--ref REF]
 
 Plans (dry run, the default) or applies an app definition file (qauth.app.yaml)
-with a setup key. Needs QAUTH_SETUP_KEY; QAUTH_API_URL defaults to
-https://auth.qapps.dev. Nothing is changed without --apply; nothing is removed
-without --prune.
+with a setup key. Needs QAUTH_SETUP_KEY; QAUTH_API_URL is your qAuth's address (set it on
+a self-hosted install; unset, it is ExaCall's hosted qAuth, https://auth.qapps.dev).
+Nothing is changed without --apply; nothing is removed without --prune.
 `
 
 func run(args []string, env func(string) string, stdout, stderr io.Writer) int {

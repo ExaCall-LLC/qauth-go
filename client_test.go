@@ -489,3 +489,32 @@ func TestDeleteFromApp(t *testing.T) {
 		t.Fatalf("%s %s?%s", gotMethod, gotPath, gotQuery)
 	}
 }
+
+// An answer qAuth marks cacheable false (a grant on the record has dates or
+// a schedule) is never kept: the next ask goes to qAuth again; others are.
+func TestPermissionsNotCacheable(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeQAuth(t, func(w http.ResponseWriter, r *http.Request) {
+		d := map[string]any{"app": "a", "org": "o", "roles": []string{}, "permissions": []string{"project:read"}, "orgPermissions": []string{}, "record": r.URL.Query().Get("record")}
+		if r.URL.Query().Get("record") == "project:timed" {
+			d["cacheable"] = false
+		}
+		ok(w, d)
+	})
+	c, _ := newTestClient(t, f.srv.URL)
+	hits := f.hits["/v1/me/permissions"]
+	for range 3 {
+		if yes, err := c.Can(ctx, Token("token-a"), "a", "o", "project:read", On("project:timed")); err != nil || !yes {
+			t.Fatal(yes, err)
+		}
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("timed: hits %d, want 3 (never kept)", hits.Load())
+	}
+	for range 3 {
+		_, _ = c.Can(ctx, Token("token-a"), "a", "o", "project:read", On("project:plain"))
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("plain: hits %d, want 4 (kept)", hits.Load())
+	}
+}

@@ -53,6 +53,16 @@ type VerifierConfig struct {
 	// Audiences, when set: the token's aud must hold one of them. Empty
 	// means any audience (only ClientIDs restrict).
 	Audiences []string
+	// AcceptAgents makes this Verifier also accept the signed access tokens
+	// AI agents get for your MCP server (an API registered in qAuth with an
+	// MCP resource URL): put that URL in Audiences, the tenant's issuer in
+	// Issuers, and ClientIDs may be empty. An agent token is told by its act
+	// claim (RFC 8693) naming the agent's client; agents register their own
+	// clients, so for them ClientIDs is not checked, the audience is: it
+	// must match Audiences, which is required with AcceptAgents, and Issuers must be exactly one: your
+	// tenant's issuer (qAuth does not check who owns the address; the issuer says whose token it is). Every other
+	// token is checked as before (ClientIDs). Identity.Agent says which it was.
+	AcceptAgents bool
 	// Leeway is the allowed clock difference for exp, nbf and iat.
 	// 0 means 60 seconds; a negative value means none.
 	Leeway time.Duration
@@ -96,6 +106,21 @@ type Identity struct {
 	Issuer string
 	// ExpiresAt is when the token stops working.
 	ExpiresAt time.Time
+	// Agent is true when the token was made for an AI agent acting for the
+	// person (only with VerifierConfig.AcceptAgents); ClientID is then the
+	// agent's client.
+	Agent bool
+	// Org is the organization the person chose when they let the agent in (the token's org claim):
+	// the agent acts for them in that organization only. Set for agent tokens (empty otherwise).
+	Org string
+	// Permissions are the person's permissions in your API in Org, as they were when the token was
+	// made (at most ten minutes ago): the permissions claim. Only meaningful when PermissionsCarried:
+	// qAuth leaves the claim out when the list is too long (over 2048 bytes), then ask
+	// GET /v1/me/permissions with the agent's token. See RequireAgentPermission.
+	Permissions []string
+	// PermissionsCarried is true when the token has the permissions claim (an empty list means the
+	// person holds none).
+	PermissionsCarried bool
 	// Token is the raw access token, for calls to qAuth as the person.
 	Token string
 	// Claims are all the token's claims (numbers as json.Number).
@@ -165,7 +190,13 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if len(cfg.Issuers) == 0 {
 		return nil, errors.New("qauth: VerifierConfig.Issuers is required")
 	}
-	if len(cfg.ClientIDs) == 0 {
+	if cfg.AcceptAgents && len(cfg.Issuers) != 1 {
+		return nil, errors.New("qauth: VerifierConfig.AcceptAgents needs exactly one issuer (your tenant's issuer, pinned)")
+	}
+	if cfg.AcceptAgents && len(cfg.Audiences) == 0 {
+		return nil, errors.New("qauth: VerifierConfig.AcceptAgents needs Audiences (your MCP server's resource URL)")
+	}
+	if len(cfg.ClientIDs) == 0 && !cfg.AcceptAgents {
 		return nil, errors.New("qauth: VerifierConfig.ClientIDs is required")
 	}
 	for _, iss := range cfg.Issuers {
@@ -362,7 +393,8 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 	if client == "" {
 		return nil, tokenErr(CodeWrongClient, "The token names no client (client_id).", nil)
 	}
-	if !slices.Contains(v.cfg.ClientIDs, client) {
+	agent := v.cfg.AcceptAgents && isAgentClaim(all, client)
+	if !agent && !slices.Contains(v.cfg.ClientIDs, client) {
 		return nil, tokenErr(CodeWrongClient, "The token was issued to a client this API does not accept.", nil)
 	}
 	aud, err := audiences(all)
@@ -373,7 +405,50 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 		return nil, tokenErr(CodeWrongAudience, "The token is not meant for this API.", nil)
 	}
 	iss, _ := all["iss"].(string)
-	return &Identity{Subject: sub, ClientID: client, Issuer: iss, ExpiresAt: exp, Token: token, Claims: all}, nil
+	id := &Identity{Subject: sub, ClientID: client, Issuer: iss, ExpiresAt: exp, Agent: agent, Token: token, Claims: all}
+	if agent {
+		id.Org, _ = all["org"].(string)
+		if list, ok := all["permissions"].([]any); ok {
+			id.PermissionsCarried = true
+			id.Permissions = make([]string, 0, len(list))
+			for _, p := range list {
+				if s, ok := p.(string); ok {
+					id.Permissions = append(id.Permissions, s)
+				}
+			}
+		}
+	}
+	return id, nil
+}
+
+// RequireAgentPermission checks that the person an AI agent acts for holds perm in your API, in the
+// organization they chose (the token's permissions claim). It returns nil when they do, a 403
+// FORBIDDEN *Error when they don't (or the token is no agent's or names no organization), and a 403
+// *Error with Code CodePermissionsNotCarried when the token does not carry the list: qAuth leaves
+// it out past 2048 bytes. Then call GET /v1/me/permissions with the agent's token (it answers for the
+// token's organization) and decide from that. The claim is as old as the token (at most ten
+// minutes); qAuth re-checks the person's access every time the agent refreshes.
+func RequireAgentPermission(id *Identity, perm string) error {
+	switch {
+	case id == nil || !id.Agent || id.Org == "":
+		return &Error{Status: 403, Code: CodeForbidden, Message: "This is not an AI agent's token for an organization."}
+	case !id.PermissionsCarried:
+		return &Error{Status: 403, Code: CodePermissionsNotCarried,
+			Message: "The token does not carry the person's permissions (the list was too long): ask GET /v1/me/permissions with this token."}
+	case !slices.Contains(id.Permissions, perm):
+		return &Error{Status: 403, Code: CodeForbidden, Message: "The person has not given this permission here."}
+	}
+	return nil
+}
+
+// isAgentClaim: the delegation claim (RFC 8693 act) names the client the token was issued to.
+func isAgentClaim(all map[string]any, client string) bool {
+	act, ok := all["act"].(map[string]any)
+	if !ok {
+		return false
+	}
+	sub, _ := act["sub"].(string)
+	return sub != "" && sub == client
 }
 
 // peekHeader reads alg, kid and typ from the JOSE header without trusting it.
