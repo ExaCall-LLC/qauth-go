@@ -2,6 +2,8 @@ package qauth
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -26,5 +28,53 @@ func TestSubOrgsAdminOptionalAndByExternalID(t *testing.T) {
 	}
 	if s := (*got2)[0]; s.method != "GET" || s.path != "/v1/orgs/p1/suborgs" || s.query.Get("externalId") != "x 1" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// EXA-1137: name the first admin of a child that has none, from the parent's key.
+func TestSubOrgsFirstAdmin(t *testing.T) {
+	ctx := context.Background()
+	c, got := recordsServer(t, map[string]any{"orgId": "c 1", "userId": "", "adminExisting": false, "invited": true, "invitationId": "inv-1", "expiresAt": "2026-12-21T10:00:00Z"})
+	org := c.WithKey("qak_x").Org("p1")
+	out, err := org.SubOrgs.InviteFirstAdmin(ctx, "c 1", "boss@x.test")
+	if err != nil || !out.Invited || out.InvitationID != "inv-1" || out.ExpiresAt == nil || out.AdminExisting {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if s := (*got)[0]; s.method != "POST" || s.path != "/v1/orgs/p1/suborgs/c 1/first-admin" || s.body["email"] != "boss@x.test" {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := org.SubOrgs.ResendFirstAdmin(ctx, "c 1"); err != nil {
+		t.Fatal(err)
+	}
+	if s := (*got)[1]; s.method != "POST" || s.path != "/v1/orgs/p1/suborgs/c 1/first-admin/resend" {
+		t.Fatalf("%+v", s)
+	}
+	if err := org.SubOrgs.CancelFirstAdmin(ctx, "c 1"); err != nil {
+		t.Fatal(err)
+	}
+	if s := (*got)[2]; s.method != "DELETE" || s.path != "/v1/orgs/p1/suborgs/c 1/first-admin" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// InviteFirstAdmin sends the Idempotency-Key header when asked, and only then.
+func TestSubOrgsInviteFirstAdminIdempotencyKey(t *testing.T) {
+	var hdrs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hdrs = append(hdrs, r.Header.Get("Idempotency-Key"))
+		ok(w, map[string]any{"orgId": "c1", "invited": true, "invitationId": "inv-1"})
+	}))
+	t.Cleanup(srv.Close)
+	c, _ := newTestClient(t, srv.URL)
+	org := c.WithKey("qak_x").Org("p1")
+	ctx := context.Background()
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "a@x.test", IdempotencyKey("retry-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "a@x.test"); err != nil {
+		t.Fatal(err)
+	}
+	if len(hdrs) != 2 || hdrs[0] != "retry-1" || hdrs[1] != "" {
+		t.Fatalf("headers: %q", hdrs)
 	}
 }

@@ -340,7 +340,57 @@ func (x *SubOrgs) Create(ctx context.Context, s NewSubOrg, opts ...CreateOption)
 	return ret(&out, t.call(ctx, http.MethodPost, x.o.p("/suborgs"), nil, s, &out))
 }
 
-// CreateOption changes how SubOrgs.Create sends its request.
+// FirstAdmin answers InviteFirstAdmin and ResendFirstAdmin.
+type FirstAdmin struct {
+	OrgID string `json:"orgId"`
+	// UserID, AdminExisting: set when the email already had an account: it
+	// became the child's Owner at once (Invited false).
+	UserID        string `json:"userId,omitempty"`
+	AdminExisting bool   `json:"adminExisting"`
+	// Invited: a new person was emailed an invitation (InvitationID,
+	// ExpiresAt); they become the child's Owner when they accept. The link
+	// never comes back to you.
+	Invited      bool       `json:"invited,omitempty"`
+	InvitationID string     `json:"invitationId,omitempty"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	Warnings     []string   `json:"warnings,omitempty"`
+}
+
+// InviteFirstAdmin names the first admin of a direct child that has none: the
+// one narrow thing a parent's own key (qauth:org:suborgs) may do for a
+// child's people. An existing account becomes the child's Owner at once; a
+// new person is emailed an invitation that makes them Owner when they
+// accept. With IdempotencyKey a retry answers the first answer, with no second
+// email. 409 admin_exists once the child has an admin, 409 invite_pending
+// while an invitation waits; 404 for a child that is not a direct child.
+func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, opts ...CreateOption) (*FirstAdmin, error) {
+	var o createOptions
+	for _, f := range opts {
+		f(&o)
+	}
+	t := x.o.t
+	if o.idempotencyKey != "" {
+		t = t.withHeader("Idempotency-Key", o.idempotencyKey)
+	}
+	var out FirstAdmin
+	return ret(&out, t.call(ctx, http.MethodPost, x.o.p("/suborgs/"+seg(childID)+"/first-admin"), nil, map[string]string{"email": email}, &out))
+}
+
+// ResendFirstAdmin gives the child's pending first-admin invitation a new
+// link and seven more days (emailed to the person only; the old link stops
+// working). 404 when none is pending.
+func (x *SubOrgs) ResendFirstAdmin(ctx context.Context, childID string) (*FirstAdmin, error) {
+	var out FirstAdmin
+	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/suborgs/"+seg(childID)+"/first-admin/resend"), nil, nil, &out))
+}
+
+// CancelFirstAdmin withdraws the child's pending first-admin invitation.
+// 404 when none is pending.
+func (x *SubOrgs) CancelFirstAdmin(ctx context.Context, childID string) error {
+	return x.o.t.call(ctx, http.MethodDelete, x.o.p("/suborgs/"+seg(childID)+"/first-admin"), nil, nil, nil)
+}
+
+// CreateOption changes how SubOrgs.Create and SubOrgs.InviteFirstAdmin send their request.
 type CreateOption func(*createOptions)
 
 type createOptions struct{ idempotencyKey string }
