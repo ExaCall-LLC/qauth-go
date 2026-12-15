@@ -200,19 +200,44 @@ func TestLiveDomains(t *testing.T) {
 	}
 }
 
+func TestLiveAPIKeyOptionsAndNever(t *testing.T) {
+	c, s := live(t)
+	ctx := context.Background()
+	org := c.As(s.FreshTokens["shop-admin"]).Org(s.Shop)
+	o := must(org.APIKeys.Options(ctx))(t)
+	if o.MaxDays != 365 || !o.NeverOK || o.Permissions == nil || o.Powers == nil {
+		t.Fatalf("%+v", o)
+	}
+	for _, p := range o.Permissions {
+		if p.APIName == "" {
+			t.Fatalf("a permission without its API's name: %+v", p)
+		}
+	}
+	never := must(org.APIKeys.Create(ctx, NewAPIKey{Name: "Forever", Apps: []string{s.App}, NoExpiry: true}))(t)
+	if never.Key.ExpiresAt != nil {
+		t.Fatalf("a key that never ends has an end: %+v", never.Key.ExpiresAt)
+	}
+	if err := org.APIKeys.Revoke(ctx, never.Key.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLiveAPIKeys(t *testing.T) {
 	c, s := live(t)
 	ctx := context.Background()
 	// with an app's token: one proof, never a new sign-in (EXA-1181): a token
 	// that names no app is refused; a recent sign-in is the proof on its own
 	_, err := c.As("shop-admin-token").Org(s.Shop).APIKeys.Create(ctx, NewAPIKey{Name: "Stale", Apps: []string{s.App}})
-	if e := wantStatus(t, err, 403); e.Code == "FRESH_SIGN_IN_REQUIRED" {
+	if e := wantStatus(t, err, 403); e.Code == "FRESH_SIGN_IN_REQUIRED" { // never sent to sign in again (EXA-1181)
 		t.Fatalf("%+v", e)
 	}
 	org := c.As(s.FreshTokens["shop-admin"]).Org(s.Shop)
 	in30 := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}})
+	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, Password: "Pass-shop-admin-1!"})
+	wantStatus(t, err, 422) // an end date or NoExpiry is required
+	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, ExpiresAt: &in30, NoExpiry: true})
 	wantStatus(t, err, 422)
+	// a sign-in just now is the proof: no password asked
 	minted := must(org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, ExpiresAt: &in30}))(t)
 	if len(minted.Secret) <= 20 || minted.Key.Name != "Billing sync" || minted.Key.CreatedVia == nil || minted.Key.CreatedVia.ClientID != "cid-fresh" || minted.Key.CreatedVia.AppID != s.App {
 		t.Fatalf("%+v", minted.Key)

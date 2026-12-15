@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -281,6 +282,18 @@ func (x *APIKeys) List(ctx context.Context) (*Page[APIKey], error) {
 func (x *APIKeys) Create(ctx context.Context, k NewAPIKey) (*MintedAPIKey, error) {
 	var out MintedAPIKey
 	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/api-keys"), nil, k, &out))
+}
+
+// Options lists what a key made by your app may carry (API permissions of
+// your app's APIs, narrowed to apps when given; the organization's own qAuth
+// powers; what the person may give) and how long it may live.
+func (x *APIKeys) Options(ctx context.Context, apps ...string) (*KeyOptions, error) {
+	var q url.Values
+	if len(apps) > 0 {
+		q = url.Values{"apps": {strings.Join(apps, ",")}}
+	}
+	var out KeyOptions
+	return ret(&out, x.o.t.call(ctx, http.MethodGet, x.o.p("/key-options"), q, nil, &out))
 }
 
 // Revoke ends a key at once.

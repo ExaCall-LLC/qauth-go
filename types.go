@@ -511,15 +511,61 @@ type NewAPIKey struct {
 	Scopes []string `json:"scopes,omitempty"`
 	// Apps are app ids the key is for.
 	Apps []string `json:"apps,omitempty"`
-	// ExpiresAt is required when your app mints the key (the organization
-	// API): at most the API's limit (default 90 days), else 422.
+	// ExpiresAt, or NoExpiry, is required when your app mints the key (the
+	// organization API): at most the API's limit (default 365 days), else 422.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// NoExpiry: the key never ends. Accepted while no API of the key lowers
+	// the limit below 365 days (KeyOptions.NeverOK says); never with ExpiresAt.
+	NoExpiry bool `json:"noExpiry,omitempty"`
+	// Powers are the organization's own qAuth permissions the key carries
+	// (APIKeys.Options lists them with what the person may give: never more
+	// than they hold, never the Owners power).
+	Powers []string `json:"powers,omitempty"`
 	// Password, Code, PhoneCode: the person confirms it's them (403
 	// CONFIRM_NEEDED says which to ask): their password, plus a code from
 	// their authenticator app or by SMS.
 	Password  string `json:"password,omitempty"`
 	Code      string `json:"code,omitempty"`
 	PhoneCode string `json:"phoneCode,omitempty"`
+}
+
+// KeyPermissionChoice is one API permission a key made by your app may carry.
+type KeyPermissionChoice struct {
+	ID        string `json:"id"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Group     string `json:"group"`
+	APIID     string `json:"apiId"`
+	APIName   string `json:"apiName"`
+	LevelName string `json:"levelName,omitempty"`
+	// CanGive: false when the person doesn't hold it (no escalation).
+	CanGive bool `json:"canGive"`
+}
+
+// KeyPowerChoice is one of the organization's own qAuth permissions a key may carry.
+type KeyPowerChoice struct {
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Group   string `json:"group"`
+	CanGive bool   `json:"canGive"`
+}
+
+// KeyAPILimit is one API's limit on keys made from an app.
+type KeyAPILimit struct {
+	APIID   string `json:"apiId"`
+	APIName string `json:"apiName"`
+	MaxDays int    `json:"maxDays"`
+}
+
+// KeyOptions is what a key made by your app may carry and how long it may live.
+type KeyOptions struct {
+	Permissions []KeyPermissionChoice `json:"permissions"`
+	Powers      []KeyPowerChoice      `json:"powers"`
+	APIs        []KeyAPILimit         `json:"apis"`
+	// MaxDays is the latest end a new key may have (the strictest of the APIs);
+	// NeverOK: it may also never end.
+	MaxDays int  `json:"maxDays"`
+	NeverOK bool `json:"neverOk"`
 }
 
 // UpdateAPIKey changes a key you made. Fields left nil stay as they are.
