@@ -651,7 +651,7 @@ func TestLiveVerifications(t *testing.T) {
 	if v.Channel != "sms" || v.SentTo == "+966512345678" || !slices.Equal(v.Channels, []string{"sms", "voice"}) {
 		t.Fatalf("%+v", v)
 	}
-	if ch := must(me.Verifications.Check(ctx, v.RequestID, "0000"))(t); *ch != (VerificationCheck{Status: "invalid", TriesLeft: 2}) {
+	if ch := must(me.Verifications.Check(ctx, v.RequestID, "0000"))(t); *ch != (VerificationCheck{Status: "invalid", Verdict: VerdictWrongCode, TriesLeft: 2}) {
 		t.Fatalf("%+v", ch)
 	}
 	if ch := must(me.Verifications.Check(ctx, v.RequestID, "1234"))(t); ch.Status != "verified" {

@@ -105,6 +105,44 @@ func (c *Client) WithKey(apiKey string) *KeyClient {
 	return &KeyClient{t: &transport{c: c, header: http.Header{"X-Api-Key": {apiKey}}}}
 }
 
+// BackendClient is your app's backend acting with a management token
+// (qak_...) that carries "tenant.verifications": it sends one-time codes and
+// checks them. The token opens nothing else.
+type BackendClient struct{ t *transport }
+
+// WithToken acts as your app's backend with a management token.
+func (c *Client) WithToken(managementToken string) *BackendClient {
+	return &BackendClient{t: &transport{c: c, header: http.Header{"Authorization": {"Bearer " + managementToken}}}}
+}
+
+// StartVerification sends a code to a phone or an email by a way, with
+// qAuth's built-in message (or the Template you name). Nothing is set up
+// first; what the code protects, and how often you ask, is up to your app.
+// A tenant with no sender for the way gets a 422 *Error with code
+// via_unavailable.
+func (b *BackendClient) StartVerification(ctx context.Context, o StartVerificationOptions) (*StartedVerification, error) {
+	var out StartedVerification
+	return ret(&out, b.t.call(ctx, http.MethodPost, "/v1/verifications", nil, o, &out))
+}
+
+// ResendVerification sends a new code on the same verification, by the same
+// way or another (via; empty keeps it). The old code stops working.
+func (b *BackendClient) ResendVerification(ctx context.Context, id, via string) (*StartedVerification, error) {
+	var out StartedVerification
+	body := map[string]string{}
+	if via != "" {
+		body["via"] = via
+	}
+	return ret(&out, b.t.call(ctx, http.MethodPost, "/v1/verifications/"+seg(id)+"/resend", nil, body, &out))
+}
+
+// CheckVerification sends the id and the code the person typed and returns
+// the verdict. An approved code is spent.
+func (b *BackendClient) CheckVerification(ctx context.Context, id, code string) (*VerificationCheck, error) {
+	var out VerificationCheck
+	return ret(&out, b.t.call(ctx, http.MethodPost, "/v1/verifications/"+seg(id)+"/check", nil, map[string]string{"code": code}, &out))
+}
+
 // Org is the key's organization.
 func (k *KeyClient) Org(orgID string) *OrgClient { return newOrgClient(k.t, orgID) }
 

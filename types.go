@@ -1001,7 +1001,11 @@ type VerifyOptions struct {
 
 // StartedVerification says where the code went (masked).
 type StartedVerification struct {
-	RequestID string    `json:"requestId"`
+	// ID identifies the verification (the same as RequestID): send it with the code to check.
+	ID        string `json:"id"`
+	RequestID string `json:"requestId"`
+	// Via is the way it went: sms, whatsapp, call or email.
+	Via       string    `json:"via,omitempty"`
 	Channel   string    `json:"channel"`
 	SentTo    string    `json:"sentTo"`
 	ExpiresAt time.Time `json:"expiresAt"`
@@ -1010,8 +1014,36 @@ type StartedVerification struct {
 
 // VerificationCheck is verified, invalid (TriesLeft) or spent.
 type VerificationCheck struct {
-	Status    string `json:"status"`
-	TriesLeft int    `json:"triesLeft"`
+	Status string `json:"status"`
+	// Verdict is the answer: VerdictApproved, VerdictWrongCode (TriesLeft), VerdictExpired or VerdictTooManyTries.
+	Verdict   VerificationVerdict `json:"verdict"`
+	TriesLeft int                 `json:"triesLeft"`
+}
+
+// VerificationVerdict is the answer to a code.
+type VerificationVerdict string
+
+// The verdicts of CheckVerification.
+const (
+	VerdictApproved     VerificationVerdict = "approved"
+	VerdictWrongCode    VerificationVerdict = "wrong_code"
+	VerdictExpired      VerificationVerdict = "expired"
+	VerdictTooManyTries VerificationVerdict = "too_many_tries"
+)
+
+// StartVerificationOptions asks for a code to a phone or an email.
+type StartVerificationOptions struct {
+	// To is a phone number in international format (+966512345678) or an email address.
+	To string `json:"to"`
+	// Via is the way: sms, whatsapp, call or email.
+	Via string `json:"via"`
+	// Template is optional: a template's id or name from the Console (else the built-in message).
+	Template  string            `json:"template,omitempty"`
+	Variables map[string]string `json:"variables,omitempty"`
+	// App is a name shown in the message and in the Console's log.
+	App string `json:"app,omitempty"`
+	// Locale is en (default) or ar.
+	Locale string `json:"locale,omitempty"`
 }
 
 // ConsumedVerification is what your backend learns, once.
