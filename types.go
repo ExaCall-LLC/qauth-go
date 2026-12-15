@@ -208,6 +208,10 @@ type Org struct {
 	Name     string `json:"name"`
 	// MFARequired: a second sign-in step for this org's people in every app.
 	MFARequired bool `json:"mfaRequired"`
+	// SecondStepMethods: the ways this organization's people may use (sms,
+	// whatsapp, call, email, authenticator); empty = whatever each app accepts.
+	// It can only narrow what apps accept.
+	SecondStepMethods []string `json:"secondStepMethods,omitempty"`
 	// MembersMayJoinOthers: its managed people may also join other organizations.
 	MembersMayJoinOthers bool   `json:"membersMayJoinOthers"`
 	ExternalID           string `json:"externalId,omitempty"`
@@ -295,6 +299,34 @@ type NewMember struct {
 	// new account gets a single-use link (7 days) to choose its password,
 	// never a password; an existing account a note that it joined.
 	Invite bool `json:"invite,omitempty"`
+	// Phone is the person's number, when your app knows it (with the country
+	// code). It is saved as not confirmed: the first correct code the person
+	// types at sign-in confirms it, and until then it is never a second step.
+	// Refused (403) when the app setting "Who can set a person's phone number"
+	// does not let apps.
+	Phone string `json:"phone,omitempty"`
+}
+
+// MemberPhone is a member's phone as your app set it.
+type MemberPhone struct {
+	// Number is the confirmed number, else the one waiting to be confirmed.
+	Number string `json:"number,omitempty"`
+	// Confirmed: the person typed the first correct code. An unconfirmed
+	// number never counts as a second step.
+	Confirmed bool `json:"confirmed"`
+	// SetBy is "app", "admin" or "" (the person set it).
+	SetBy string `json:"setBy,omitempty"`
+	// Preferred is the way the person's sign-in opens on.
+	Preferred string `json:"preferred,omitempty"`
+}
+
+// SecondStepWay is one second-step way with the person's state, in My account.
+type SecondStepWay struct {
+	// Method is sms, whatsapp, call, email, authenticator or recovery.
+	Method string `json:"method"`
+	// Status is ready, not_set_up, unconfirmed or backup.
+	Status    string `json:"status"`
+	Preferred bool   `json:"preferred"`
 }
 
 // AddedMember is the answer to adding a member.
@@ -892,13 +924,22 @@ type MySecurity struct {
 	Phone string `json:"phone,omitempty"`
 	// RecoveryCodes is how many unused recovery codes are left.
 	RecoveryCodes int `json:"recoveryCodes"`
-	Passkeys      []struct {
+	// PhonePending is a number an admin or an app set that the person has not
+	// confirmed yet (masked); it is not a second step until they do.
+	PhonePending string `json:"phonePending,omitempty"`
+	// Preferred is the way sign-in opens on ("" = none chosen).
+	Preferred string `json:"preferred,omitempty"`
+	// Ways lists every second-step way with the person's state.
+	Ways     []SecondStepWay `json:"ways"`
+	Passkeys []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"passkeys"`
 	Offered struct {
 		Authenticator bool `json:"authenticator"`
 		Phone         bool `json:"phone"`
+		// PhoneEdit: the person may set or change their own phone.
+		PhoneEdit bool `json:"phoneEdit"`
 	} `json:"offered"`
 }
 

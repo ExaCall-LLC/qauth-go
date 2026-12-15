@@ -203,21 +203,17 @@ func TestLiveDomains(t *testing.T) {
 func TestLiveAPIKeys(t *testing.T) {
 	c, s := live(t)
 	ctx := context.Background()
-	// with an app's token: a fresh sign-in, the person's password, an end
-	// date within the API's limit (EXA-627)
+	// with an app's token: one proof, never a new sign-in (EXA-1181): a token
+	// that names no app is refused; a recent sign-in is the proof on its own
 	_, err := c.As("shop-admin-token").Org(s.Shop).APIKeys.Create(ctx, NewAPIKey{Name: "Stale", Apps: []string{s.App}})
-	if e := wantStatus(t, err, 403); e.Code != "FRESH_SIGN_IN_REQUIRED" {
+	if e := wantStatus(t, err, 403); e.Code == "FRESH_SIGN_IN_REQUIRED" {
 		t.Fatalf("%+v", e)
 	}
 	org := c.As(s.FreshTokens["shop-admin"]).Org(s.Shop)
 	in30 := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, ExpiresAt: &in30})
-	if e := wantStatus(t, err, 403); e.Code != "CONFIRM_NEEDED" {
-		t.Fatalf("%+v", e)
-	}
-	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, Password: "Pass-shop-admin-1!"})
+	_, err = org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}})
 	wantStatus(t, err, 422)
-	minted := must(org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, ExpiresAt: &in30, Password: "Pass-shop-admin-1!"}))(t)
+	minted := must(org.APIKeys.Create(ctx, NewAPIKey{Name: "Billing sync", Apps: []string{s.App}, ExpiresAt: &in30}))(t)
 	if len(minted.Secret) <= 20 || minted.Key.Name != "Billing sync" || minted.Key.CreatedVia == nil || minted.Key.CreatedVia.ClientID != "cid-fresh" || minted.Key.CreatedVia.AppID != s.App {
 		t.Fatalf("%+v", minted.Key)
 	}
@@ -271,15 +267,12 @@ func TestLivePersonalTokens(t *testing.T) {
 		t.Fatal("a token that isn't fresh made a personal token")
 	}
 	app := c.As(s.FreshTokens["shop-admin"])
-	_, err := app.Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "x", Permissions: []string{s.Permission}})
-	if e := wantStatus(t, err, 403); e.Code != "CONFIRM_NEEDED" {
-		t.Fatalf("%+v", e)
-	}
 	choices := must(app.Tokens.Choices(ctx, s.Shop))(t).Items
 	if len(choices) != 1 || len(choices[0].Permissions) != 1 || choices[0].Permissions[0].Key != "contacts:read" {
 		t.Fatalf("%+v", choices)
 	}
-	minted := must(app.Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "CLI", Permissions: []string{s.Permission}, Password: "Pass-shop-admin-1!"}))(t)
+	// a recent sign-in is the proof on its own (EXA-1181)
+	minted := must(app.Tokens.Create(ctx, NewPersonalToken{OrgID: s.Shop, Name: "CLI", Permissions: []string{s.Permission}}))(t)
 	if minted.Key.CreatedVia == nil || minted.Key.CreatedVia.ClientID != "cid-fresh" || minted.Key.ExpiresAt == nil {
 		t.Fatalf("%+v", minted.Key)
 	}

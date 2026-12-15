@@ -83,6 +83,16 @@ func (o *OrgClient) SetSecurity(ctx context.Context, s OrgSecurity) (*Org, error
 	return ret(&out, o.t.call(ctx, http.MethodPut, o.p("/security"), nil, s, &out))
 }
 
+// SetSecondStepMethods narrows the ways this organization's people may use
+// for their second step: any of "sms", "whatsapp", "call", "email",
+// "authenticator". It can only tighten what each app accepts; nil goes back
+// to whatever each app accepts (admins).
+func (o *OrgClient) SetSecondStepMethods(ctx context.Context, methods []string) (*Org, error) {
+	var out Org
+	body := map[string]any{"secondStepMethods": methods}
+	return ret(&out, o.t.call(ctx, http.MethodPut, o.p("/security"), nil, body, &out))
+}
+
 // GivableRoles answers every role of the organization, with whether the
 // caller may give it and why not.
 func (o *OrgClient) GivableRoles(ctx context.Context) ([]GivableRole, error) {
@@ -136,6 +146,22 @@ func (x *Members) SetRole(ctx context.Context, userID string, role Role) error {
 func (x *Members) ResetPassword(ctx context.Context, userID, password string, changeRequired bool) error {
 	return x.o.t.call(ctx, http.MethodPost, x.o.p("/members/"+seg(userID)+"/reset-password"), nil,
 		map[string]any{"password": password, "changeRequired": changeRequired}, nil)
+}
+
+// SetPhone sets a member's phone number from your app. It is saved as not
+// confirmed: the person confirms it with the first correct code at sign-in, and
+// until then it never counts as a second step. Changing a confirmed number makes
+// the new one unconfirmed and emails the person. 403 when the app setting "Who
+// can set a person's phone number" does not let apps.
+func (x *Members) SetPhone(ctx context.Context, userID, phone string) (*MemberPhone, error) {
+	var out MemberPhone
+	return ret(&out, x.o.t.call(ctx, http.MethodPut, x.o.p("/members/"+seg(userID)+"/phone"), nil, map[string]string{"phone": phone}, &out))
+}
+
+// RemovePhone removes a member's phone number, confirmed or not.
+func (x *Members) RemovePhone(ctx context.Context, userID string) (*MemberPhone, error) {
+	var out MemberPhone
+	return ret(&out, x.o.t.call(ctx, http.MethodDelete, x.o.p("/members/"+seg(userID)+"/phone"), nil, nil, &out))
 }
 
 // Remove removes the person from the organization.

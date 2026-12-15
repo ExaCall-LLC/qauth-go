@@ -280,6 +280,13 @@ func (x *Phone) Remove(ctx context.Context, proof Proof) error {
 	return x.t.call(ctx, http.MethodDelete, "/v1/me/phone", nil, proof, nil)
 }
 
+// SetPreferred chooses the way sign-in opens on: one of the ways the person
+// has set up and confirmed ("sms", "whatsapp", "call", "email",
+// "authenticator"); "" clears it. Recovery codes can't be preferred.
+func (a *Account) SetPreferred(ctx context.Context, method string) error {
+	return a.t.call(ctx, http.MethodPut, "/v1/me/second-step/preferred", nil, map[string]string{"method": method}, nil)
+}
+
 // Sessions are the person's sign-in sessions.
 type Sessions struct{ t *transport }
 
