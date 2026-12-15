@@ -337,7 +337,7 @@ func TestGrantWithConditionsRoundTrip(t *testing.T) {
 func TestAccessListReadsConditionsAndExpired(t *testing.T) {
 	ctx := context.Background()
 	c, _ := recordsServer(t, []map[string]any{
-		{"subject": map[string]any{"type": "user", "id": "u1"}, "role": "Builder", "on": "project:p_1", "inherited": false,
+		{"subject": map[string]any{"type": "user", "id": "u1"}, "role": "Builder", "on": "project:p_1", "inherited": false, "deactivated": true,
 			"conditions": map[string]any{"validUntil": "2026-01-01T00:00:00Z", "ipRanges": []string{"10.0.0.1"}}, "expired": true},
 		{"subject": map[string]any{"type": "user", "id": "u2"}, "role": "Builder", "on": "project:p_1", "inherited": false},
 	})
@@ -346,6 +346,9 @@ func TestAccessListReadsConditionsAndExpired(t *testing.T) {
 		t.Fatalf("%+v %v", page, err)
 	}
 	a, b := page.Items[0], page.Items[1]
+	if !a.Deactivated || b.Deactivated {
+		t.Fatalf("deactivated (EXA-1260): %+v %+v", a, b)
+	}
 	if !a.Expired || a.Conditions == nil || a.Conditions.ValidUntil == nil || a.Conditions.IPRanges[0] != "10.0.0.1" || b.Expired || b.Conditions != nil {
 		t.Fatalf("%+v %+v", a, b)
 	}

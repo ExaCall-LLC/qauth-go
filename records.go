@@ -54,6 +54,9 @@ type RecordAccess struct {
 	Conditions *RecordConditions `json:"conditions,omitempty"`
 	// Expired: the conditions' validUntil has passed (the role no longer counts).
 	Expired bool `json:"expired,omitempty"`
+	// Deactivated: the person is deactivated; the role stays given but counts
+	// for nothing until they are reactivated.
+	Deactivated bool `json:"deactivated,omitempty"`
 }
 
 // RecordConditions limit when a role given on a record counts. Every part
