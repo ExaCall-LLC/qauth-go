@@ -1133,6 +1133,9 @@ type KeyInfo struct {
 	// CreatedVia is the app whose token minted the key; nil for keys made
 	// in qAuth's Console or Portal.
 	CreatedVia *KeyCreatedVia `json:"createdVia,omitempty"`
+	// AddressLimited: the key has an address list (qAuth never says which
+	// addresses). The answer holds for the address you gave only.
+	AddressLimited bool `json:"addressLimited,omitempty"`
 }
 
 // KeyOwner is whose key it is.

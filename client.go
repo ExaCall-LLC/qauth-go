@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -300,25 +301,58 @@ type ValidateKeyOptions struct {
 	// App limits the check to one of your apps: a key for another app is
 	// not valid.
 	App string
+	// ClientIP is the address of the caller who presented the key, as YOUR
+	// OWN trusted proxy saw it (never a header the caller can set). qAuth
+	// reads it only for a key with an address list (Key.AddressLimited):
+	// the key is refused unless the address is on the list, with
+	// ErrIPNotAllowed (the customer used the key from another place), or
+	// ErrIPRequired when no usable address was given (none, or one that cannot be read: your own fault). Leave it empty
+	// for code that doesn't know it: keys without a list work as before.
+	ClientIP string
 }
 
 // ValidateKey checks an API key one of your customers' systems presented to
 // YOUR API. A revoked, expired or unknown key answers Valid=false with no
 // error. With WithKeyCache set, answers (valid or not) are kept that long,
 // keyed on a hash of the key. Use KeyMay to check a permission.
+//
+// A key with an address list (EXA-1293) answers for the address given in
+// o.ClientIP only: the kept answer is per key for a key without a list, and
+// per key and address for one with a list. A refusal because of the address
+// is an error (errors.Is(err, ErrIPNotAllowed) or ErrIPRequired, status 401,
+// KeyCheck{Valid:false}), never kept, and it is not a wrong-key attempt:
+// don't count it as one.
 func (c *Client) ValidateKey(ctx context.Context, apiKey string, o ValidateKeyOptions) (KeyCheck, error) {
 	if apiKey == "" {
 		return KeyCheck{}, nil
 	}
-	kc, err := c.keys.load(ctx, sha(apiKey)+"\n"+o.App, func() (KeyCheck, error) {
+	base := sha(apiKey) + "\n" + o.App
+	if kc, ok := c.keys.peek(base); ok {
+		return kc.clone(), nil // an answer that holds for every address (the key has no list)
+	}
+	ip := strings.TrimSpace(o.ClientIP)
+	if a, err := netip.ParseAddr(ip); err == nil {
+		ip = a.Unmap().String()
+	}
+	kc, err := c.keys.load(ctx, base+"\nip:"+ip, func() (KeyCheck, error) {
 		h := http.Header{"X-Api-Key": {apiKey}}
 		if o.App != "" {
 			h.Set("X-Qauth-App", o.App)
 		}
+		if ip != "" {
+			h.Set(HeaderClientIP, ip)
+		}
 		var kc KeyCheck
 		err := (&transport{c: c, header: h}).call(ctx, http.MethodPost, "/auth/validate", nil, nil, &kc)
+		if errors.Is(err, ErrIPNotAllowed) || errors.Is(err, ErrIPRequired) {
+			return KeyCheck{Valid: false}, err
+		}
 		if StatusOf(err) == http.StatusUnauthorized {
+			c.keys.store(base, KeyCheck{Valid: false}) // a wrong key is wrong from every address
 			return KeyCheck{Valid: false}, nil
+		}
+		if err == nil && !(kc.Valid && kc.Key != nil && kc.Key.AddressLimited) {
+			c.keys.store(base, kc) // not tied to an address: one answer per key
 		}
 		return kc, err
 	}, nil)

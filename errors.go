@@ -95,6 +95,13 @@ const (
 	CodeNotAccessToken = "NOT_ACCESS_TOKEN"
 	// CodeKeysUnavailable: the issuer's discovery or keys could not be fetched.
 	CodeKeysUnavailable = "KEYS_UNAVAILABLE"
+	// CodeIPNotAllowed (401): a key with an address list was used from an address
+	// that is not on it: the customer's doing, show them a clear message.
+	// CodeIPRequired (401): no usable address was sent (none, or one that cannot be
+	// read): the product's own fault. Both, in short: a key with an address list was
+	// used from an address it does not allow, or with none given. Not a wrong key.
+	CodeIPNotAllowed = "IP_NOT_ALLOWED"
+	CodeIPRequired   = "IP_REQUIRED"
 )
 
 // Sentinels for errors.Is. They match any *Error with the same Code.
@@ -118,6 +125,8 @@ var (
 	ErrWrongAudience      = &Error{Code: CodeWrongAudience}
 	ErrBadSignature       = &Error{Code: CodeBadSignature}
 	ErrNotAccessToken     = &Error{Code: CodeNotAccessToken}
+	ErrIPNotAllowed       = &Error{Code: CodeIPNotAllowed}
+	ErrIPRequired         = &Error{Code: CodeIPRequired}
 	ErrKeysUnavailable    = &Error{Code: CodeKeysUnavailable}
 )
 

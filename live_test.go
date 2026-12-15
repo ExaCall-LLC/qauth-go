@@ -586,8 +586,20 @@ func TestLiveMyAccount(t *testing.T) {
 	if err := me.Authenticator.Verify(ctx, "123456"); err != nil {
 		t.Fatal(err)
 	}
-	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Code: "123456"}), 403) // the password too, now
-	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Password: "nope", Code: "123456"}), 422)
+	// the second step is the one proof (EXA-1179): no second password, and the password never stands in for it
+	wantStatus(t, me.Authenticator.Remove(ctx, Proof{}), 403)
+	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Password: pw}), 403)
+	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Code: "000000"}), 422)
+	// a code alone removes it; a password sent along is not asked for, so a wrong one changes nothing
+	if err := me.Authenticator.Remove(ctx, Proof{Password: "nope", Code: "123456"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := me.Authenticator.Start(ctx, &Proof{Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := me.Authenticator.Verify(ctx, "123456"); err != nil {
+		t.Fatal(err)
+	}
 	_, err = me.RecoveryCodes(ctx, nil)
 	wantStatus(t, err, 403) // always confirmed, the first codes too
 	if codes := must(me.RecoveryCodes(ctx, &Proof{Password: pw, Code: "123456"}))(t); len(codes) != 10 {

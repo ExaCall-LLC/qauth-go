@@ -77,6 +77,27 @@ func (c *ttlCache[T]) load(ctx context.Context, k string, fn func() (T, error), 
 	return f.v, f.err
 }
 
+// peek answers the kept value for k without asking anyone.
+func (c *ttlCache[T]) peek(k string) (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if it, ok := c.items[k]; ok && c.now().Before(it.until) {
+		return it.v, true
+	}
+	var zero T
+	return zero, false
+}
+
+// store keeps v under k now (when the cache is on).
+func (c *ttlCache[T]) store(k string, v T) {
+	if c.ttl <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.putLocked(k, v)
+}
+
 func (c *ttlCache[T]) putLocked(k string, v T) {
 	now := c.now()
 	if len(c.items) >= c.max {
