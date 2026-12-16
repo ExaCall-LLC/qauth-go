@@ -69,11 +69,13 @@ type MyOrg struct {
 // MyOrgRole is one role of the person in an organization. ViaOwner: held
 // only because they are an Owner.
 type MyOrgRole struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	App      string `json:"app,omitempty"` // the API's id ("" = an organization role)
-	LevelID  string `json:"levelId,omitempty"`
-	ViaOwner bool   `json:"viaOwner,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	App     string `json:"app,omitempty"` // the API's id ("" = an organization role)
+	LevelID string `json:"levelId,omitempty"`
+	// LevelName: a level's built-in admin is named just "Admin"; group by level when an app has more than one.
+	LevelName string `json:"levelName,omitempty"`
+	ViaOwner  bool   `json:"viaOwner,omitempty"`
 }
 
 // LevelRef names one level of an API's own list (Operator, Provider, Customer…).
@@ -245,6 +247,10 @@ type MemberRole struct {
 	// Space is "organization" or an API app's id.
 	Space     string `json:"space"`
 	SpaceName string `json:"spaceName"`
+	// LevelID / LevelName: the level of an app role ("" = none). A level's
+	// built-in admin is named just "Admin": group by level when an app has more than one.
+	LevelID   string `json:"levelId,omitempty"`
+	LevelName string `json:"levelName,omitempty"`
 }
 
 // GivableRole is a role of the organization and whether the caller may give
@@ -284,6 +290,9 @@ type Member struct {
 	// Managed: an account at a domain the org verified.
 	Managed   bool   `json:"managed"`
 	ManagedBy string `json:"managedBy,omitempty"`
+	// ManagedByOrgID is the id of the organization that owns the account
+	// (ManagedBy is its name): show "Managed by X" only in other organizations.
+	ManagedByOrgID string `json:"managedByOrgId,omitempty"`
 }
 
 // NewMember adds a person to an organization.

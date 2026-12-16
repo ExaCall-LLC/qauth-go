@@ -137,7 +137,7 @@ func TestDevicesAgainstTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the Omni web app's token (client "omni-web", no sid): its own devices only (EXA-1095)
-	me := c.As(jwtTok(`{"sub":"cafe-admin","client_id":"omni-web"}`))
+	me := c.As(jwtTok(`{"sub":"cafe-admin","client_id":"omni-web","iat":4102444800}`))
 	admin := c.As("cafe-admin-token")
 	list, err := me.Account.Devices.List(ctx, seed.App, "laptop-1")
 	if err != nil || len(list.Devices) != 1 || !list.Devices[0].Current || list.Counts[0].Limit != 3 {

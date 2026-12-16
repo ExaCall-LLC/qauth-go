@@ -622,11 +622,9 @@ func TestLiveMyAccount(t *testing.T) {
 	}
 	wantStatus(t, app.Sessions.End(ctx, "sess-cafe-admin-2"), 403)
 	wantStatus(t, app.Sessions.End(ctx, "sess-shop-admin-1"), 404)
-	// signing out everywhere asks the person to confirm it's them
-	_, err = app.Sessions.EndAll(ctx)
-	wantStatus(t, err, 403)
-	_, err = app.Sessions.EndAll(ctx, Proof{Password: "nope"})
-	wantStatus(t, err, 422)
+	// signing out everywhere from a product asks no proof (the app decides when an action needs a code),
+	// so it is not run here with cafe-admin's token: it would really end the sessions the other tests of
+	// this server read. shop-admin's, through an opaque token, is asked as before.
 	if n := must(me.Sessions.EndAll(ctx, Proof{Password: pw}))(t); n != 2 {
 		t.Fatal(n)
 	}
