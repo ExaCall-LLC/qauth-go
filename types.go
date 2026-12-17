@@ -530,12 +530,14 @@ type NewAPIKey struct {
 	// (APIKeys.Options lists them with what the person may give: never more
 	// than they hold, never the Owners power).
 	Powers []string `json:"powers,omitempty"`
-	// Password, Code, PhoneCode: the person confirms it's them (403
-	// CONFIRM_NEEDED says which to ask): their password, plus a code from
-	// their authenticator app or by SMS.
-	Password  string `json:"password,omitempty"`
-	Code      string `json:"code,omitempty"`
-	PhoneCode string `json:"phoneCode,omitempty"`
+	// Password, Code, PhoneCode were the person's proof.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent
+	// (your app decides when an action needs a code: Codes.Send and
+	// Codes.Check).
+	Password  string `json:"-"`
+	Code      string `json:"-"`
+	PhoneCode string `json:"-"`
 }
 
 // KeyPermissionChoice is one API permission a key made by your app may carry.
@@ -578,36 +580,40 @@ type KeyOptions struct {
 }
 
 // UpdateAPIKey changes a key you made. Fields left nil stay as they are.
-// Adding permissions needs the person's confirm (Password, Code,
-// PhoneCode: 403 CONFIRM_NEEDED says which); removing never does.
+// qAuth asks no proof for a change (Password, Code and PhoneCode are
+// deprecated, ignored and never sent).
 type UpdateAPIKey struct {
 	Name *string `json:"name,omitempty"`
 	// Permissions is the key's whole new list of API permission ids (only
 	// your own API's; never powers from an app).
 	Permissions *[]string `json:"permissions,omitempty"`
-	// ExpiresAt moves the end date (EXA-1083): earlier always; later needs
-	// the confirm, stays within the API's limit from now for a key your app
-	// made, and is refused for a key that already expired (409 KEY_EXPIRED).
+	// ExpiresAt moves the end date (EXA-1083): it stays within the API's
+	// limit from now for a key your app made, and is refused for a key that already expired (409 KEY_EXPIRED).
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// NoExpiry takes the end date away (not for a key made from an app).
-	NoExpiry  bool   `json:"noExpiry,omitempty"`
-	Password  string `json:"password,omitempty"`
-	Code      string `json:"code,omitempty"`
-	PhoneCode string `json:"phoneCode,omitempty"`
+	NoExpiry bool `json:"noExpiry,omitempty"`
+	// Password, Code, PhoneCode: see NewAPIKey.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	Password  string `json:"-"`
+	Code      string `json:"-"`
+	PhoneCode string `json:"-"`
 }
 
 // UpdatePersonalToken changes a personal token (EXA-1083). Fields left nil
-// stay. Giving more (a permission, a later end date, NoExpiry) needs the
-// person's confirm; taking away never does. Only qAuth's own My account may
+// stay. qAuth asks no proof for a change. Only qAuth's own My account may
 // call it: with a product's token qAuth answers 403.
 type UpdatePersonalToken struct {
 	Name        *string    `json:"name,omitempty"`
 	Permissions *[]string  `json:"permissions,omitempty"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	NoExpiry    bool       `json:"noExpiry,omitempty"`
-	Password    string     `json:"password,omitempty"`
-	Code        string     `json:"code,omitempty"`
-	PhoneCode   string     `json:"phoneCode,omitempty"`
+	// Password, Code, PhoneCode: see NewAPIKey.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	Password  string `json:"-"`
+	Code      string `json:"-"`
+	PhoneCode string `json:"-"`
 }
 
 // MintedAPIKey is a new key and its secret, shown ONCE.
@@ -633,11 +639,12 @@ type NewPersonalToken struct {
 	// ExpiresAt: from your app, at most the API's limit (default 90
 	// days); left out, that limit.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	// Password, Code, PhoneCode: from your app, the person confirms it's
-	// them (403 CONFIRM_NEEDED says which to ask).
-	Password  string `json:"password,omitempty"`
-	Code      string `json:"code,omitempty"`
-	PhoneCode string `json:"phoneCode,omitempty"`
+	// Password, Code, PhoneCode: see NewAPIKey.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	Password  string `json:"-"`
+	Code      string `json:"-"`
+	PhoneCode string `json:"-"`
 }
 
 // App is an app an organization can use.
@@ -998,19 +1005,27 @@ type MySecurity struct {
 	} `json:"offered"`
 }
 
-// Proof is a fresh proof that it is the person: their password, or an
-// authenticator code. Set one.
+// Proof is what a call may carry with it. qAuth no longer asks for a proof
+// before an action (the app decides: Codes.Send and Codes.Check), so
+// Password, Code and PhoneCode are ignored and never sent; the type stays so
+// existing code compiles. Only EmailCode is read.
 type Proof struct {
-	// Password, plus Code (from the authenticator app) when the person
-	// has one: both are needed then.
-	Password string `json:"password,omitempty"`
-	Code     string `json:"code,omitempty"`
-	// PhoneCode: the code sent by SMS (a person whose second step is
-	// their phone; POST /v1/me/confirm/phone sends it).
-	PhoneCode string `json:"phoneCode,omitempty"`
+	// Password is ignored.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	Password string `json:"-"`
+	// Code is ignored.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	Code string `json:"-"`
+	// PhoneCode is ignored.
+	//
+	// Deprecated: qAuth no longer asks for a proof; ignored and never sent.
+	PhoneCode string `json:"-"`
 	// EmailCode: after an admin reset of the person's second steps, the
-	// first new one also asks for the code POST /v1/me/confirm/email sent
-	// to their verified email (CONFIRM_NEEDED's data.emailCheck).
+	// first new one answers 403 EMAIL_CHECK_NEEDED (the error's Data has
+	// emailCheck, the masked verified email) and asks for the code
+	// POST /v1/me/confirm/email sent there; send it here and call again.
 	EmailCode string `json:"emailCode,omitempty"`
 }
 

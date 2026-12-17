@@ -77,9 +77,8 @@ func (x *PersonalTokens) Choices(ctx context.Context, orgID string) (*Page[Token
 }
 
 // Create makes a token. The secret is shown ONCE. With your app's token
-// (EXA-626): only when the app's PersonalTokensFromApp setting is on, after
-// a fresh sign-in (403 FRESH_SIGN_IN_REQUIRED) and the person's confirm step
-// (403 CONFIRM_NEEDED), only your own API, ending within the API's limit.
+// (EXA-626): only when the app's PersonalTokensFromApp setting is on, only
+// your own API, ending within the API's limit.
 func (x *PersonalTokens) Create(ctx context.Context, tk NewPersonalToken) (*MintedAPIKey, error) {
 	var out MintedAPIKey
 	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/me/tokens", nil, tk, &out))
@@ -205,19 +204,16 @@ func IsNoWayToSendCode(err error) bool {
 	return json.Unmarshal(e.Data, &d) == nil && d.Reason == "no_way"
 }
 
-// Account is the person's own account. Removing a factor or making new
-// recovery codes needs a fresh Proof; wrong proofs count toward the
-// account's lockout.
-//
-// Changes to how the person signs in (password, authenticator app, phone,
-// passkeys, recovery codes) with your app's token also
-// need a recent sign-in to your app with their own credentials (the
-// platform's freshSignInMinutes) or a step-up there: else 403
-// FRESH_SIGN_IN_REQUIRED (send them to sign in again, then retry). A
-// password in the request never stands in for it, and the token must be a
-// JWT access token (opaque tokens can't). Personal tokens are made only in
-// qAuth's own My account (Console, Portal): Tokens.Create with your app's
-// token gets 403.
+// Account is the person's own account. qAuth asks no proof (password, code,
+// passkey) before a change: your app decides when an action needs a code
+// (Codes.Send and Codes.Check). Answers to know: 401 SESSION_ENDED (the
+// token's sign-in is over: send the person to sign in again), 403
+// TOKEN_NEEDS_CLIENT (a security change with a token that names no client),
+// and 403 EMAIL_CHECK_NEEDED (the error's Data has emailCheck, the masked
+// email: after an admin reset of second steps the first new one asks the
+// code POST /v1/me/confirm/email sent; send it as Proof.EmailCode). The
+// token must be a JWT access token for security changes (opaque tokens
+// can't).
 type Account struct {
 	t *transport
 	// Sessions are the person's sign-in sessions.
@@ -237,19 +233,17 @@ func (a *Account) Security(ctx context.Context) (*MySecurity, error) {
 	return ret(&out, a.t.call(ctx, http.MethodGet, "/v1/me/security", nil, nil, &out))
 }
 
-// ChangePassword changes the person's password (422 when current is wrong).
+// ChangePassword changes the person's password. qAuth asks no proof, so
+// current is ignored and never sent.
 func (a *Account) ChangePassword(ctx context.Context, current, next string) error {
-	return a.t.call(ctx, http.MethodPut, "/v1/me/password", nil, map[string]string{"current": current, "new": next}, nil)
+	return a.t.call(ctx, http.MethodPut, "/v1/me/password", nil, map[string]string{"new": next}, nil)
 }
 
 // RecoveryCodes makes ten new single-use codes, shown once (the old ones
-// stop working). A proof is needed when codes already exist; pass nil
-// otherwise.
+// stop working). No proof is asked; pass nil, or a Proof with EmailCode to
+// answer 403 EMAIL_CHECK_NEEDED.
 func (a *Account) RecoveryCodes(ctx context.Context, proof *Proof) ([]string, error) {
-	var body any = map[string]any{}
-	if proof != nil {
-		body = proof
-	}
+	body := emailOnly(proof)
 	var out struct {
 		Codes []string `json:"codes"`
 	}
@@ -257,8 +251,9 @@ func (a *Account) RecoveryCodes(ctx context.Context, proof *Proof) ([]string, er
 }
 
 // RemovePasskey removes one of the person's passkeys (listed in Security).
+// The proof is ignored and never sent.
 func (a *Account) RemovePasskey(ctx context.Context, passkeyID string, proof Proof) error {
-	return a.t.call(ctx, http.MethodDelete, "/v1/me/passkeys/"+seg(passkeyID), nil, proof, nil)
+	return a.t.call(ctx, http.MethodDelete, "/v1/me/passkeys/"+seg(passkeyID), nil, map[string]any{}, nil)
 }
 
 // LastStepUp answers the person's latest step-up for your OAuth client, or
@@ -279,18 +274,14 @@ func (a *Account) LastStepUp(ctx context.Context, clientID string) (*StepUp, err
 type Authenticator struct{ t *transport }
 
 // Start answers the otpauth:// address (show it as a QR code) and its
-// secret. The person confirms it's them (proof: their password, plus a
-// code when they already have a second step); nil asks qAuth what it
-// needs (a 403 CONFIRM_NEEDED says).
+// secret. No proof is asked: pass nil (a Proof with EmailCode answers 403
+// EMAIL_CHECK_NEEDED).
 func (x *Authenticator) Start(ctx context.Context, proof *Proof) (uri, secret string, err error) {
 	var out struct {
 		URI    string `json:"uri"`
 		Secret string `json:"secret"`
 	}
-	var body any = map[string]any{}
-	if proof != nil {
-		body = proof
-	}
+	body := emailOnly(proof)
 	err = x.t.call(ctx, http.MethodPost, "/v1/me/authenticator", nil, body, &out)
 	return out.URI, out.Secret, err
 }
@@ -300,24 +291,24 @@ func (x *Authenticator) Verify(ctx context.Context, code string) error {
 	return x.t.call(ctx, http.MethodPost, "/v1/me/authenticator/verify", nil, map[string]string{"code": code}, nil)
 }
 
-// Remove removes the authenticator (needs a proof).
+// Remove removes the authenticator. The proof is ignored and never sent.
 func (x *Authenticator) Remove(ctx context.Context, proof Proof) error {
-	return x.t.call(ctx, http.MethodDelete, "/v1/me/authenticator", nil, proof, nil)
+	return x.t.call(ctx, http.MethodDelete, "/v1/me/authenticator", nil, map[string]any{}, nil)
 }
 
 // Phone is the person's verified phone.
 type Phone struct{ t *transport }
 
 // Add sends a code to the number and answers where it went (masked); the
-// number is saved once Verify gets the right code. The person confirms
-// it's them (proof, as for Authenticator.Start).
+// number is saved once Verify gets the right code. No proof is asked (as
+// for Authenticator.Start).
 func (x *Phone) Add(ctx context.Context, phone string, proof *Proof) (codeSentTo string, err error) {
 	var out struct {
 		CodeSentTo string `json:"codeSentTo"`
 	}
 	body := map[string]string{"phone": phone}
-	if proof != nil {
-		body["password"], body["code"], body["phoneCode"] = proof.Password, proof.Code, proof.PhoneCode
+	if proof != nil && proof.EmailCode != "" {
+		body["emailCode"] = proof.EmailCode
 	}
 	err = x.t.call(ctx, http.MethodPost, "/v1/me/phone", nil, body, &out)
 	return out.CodeSentTo, err
@@ -328,9 +319,9 @@ func (x *Phone) Verify(ctx context.Context, code string) error {
 	return x.t.call(ctx, http.MethodPost, "/v1/me/phone/verify", nil, map[string]string{"code": code}, nil)
 }
 
-// Remove removes the phone (needs a proof).
+// Remove removes the phone. The proof is ignored and never sent.
 func (x *Phone) Remove(ctx context.Context, proof Proof) error {
-	return x.t.call(ctx, http.MethodDelete, "/v1/me/phone", nil, proof, nil)
+	return x.t.call(ctx, http.MethodDelete, "/v1/me/phone", nil, map[string]any{}, nil)
 }
 
 // SetPreferred chooses the way sign-in opens on: one of the ways the person
@@ -359,20 +350,15 @@ func (x *Sessions) End(ctx context.Context, sessionID string) error {
 }
 
 // EndAll signs the person out everywhere, here too: their tokens stop
-// working at once. It answers how many sessions ended. From your app the
-// person confirms it's them first: without a proof (or with too little)
-// qAuth answers 403 CONFIRM_NEEDED (the error's Data says what to ask); ask,
-// then call again with the proof (at most one is read). Or send them to
-// qAuth's /ui/signout page.
+// working at once. It answers how many sessions ended. qAuth asks no proof
+// (the argument is ignored and never sent: if your app wants a code first,
+// use Codes.Send and Codes.Check). Or send them to qAuth's /ui/signout
+// page.
 func (x *Sessions) EndAll(ctx context.Context, proof ...Proof) (int, error) {
 	var out struct {
 		Count int `json:"count"`
 	}
-	var body any
-	if len(proof) > 0 {
-		body = proof[0]
-	}
-	err := x.t.call(ctx, http.MethodDelete, "/v1/me/sessions", nil, body, &out)
+	err := x.t.call(ctx, http.MethodDelete, "/v1/me/sessions", nil, map[string]any{}, &out)
 	return out.Count, err
 }
 
@@ -417,4 +403,14 @@ func IsFreshStepUp(record *StepUp, startedAt time.Time, within time.Duration) bo
 func (a *Account) Activity(ctx context.Context, q AuditQuery) (*Page[AuditEntry], error) {
 	q.Actor, q.Target = "", ""
 	return list[AuditEntry](ctx, a.t, "/v1/me/activity", q.values())
+}
+
+// emailOnly is what a request carries of a Proof: only EmailCode (qAuth reads
+// no other proof).
+func emailOnly(p *Proof) map[string]string {
+	body := map[string]string{}
+	if p != nil && p.EmailCode != "" {
+		body["emailCode"] = p.EmailCode
+	}
+	return body
 }

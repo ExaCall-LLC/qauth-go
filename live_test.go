@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -562,8 +561,8 @@ func TestLiveSubOrgsKey(t *testing.T) {
 func TestLiveMyAccount(t *testing.T) {
 	c, s := live(t)
 	ctx := context.Background()
-	// changes to how they sign in need a recent sign-in to the product (EXA-489)
-	if e := wantStatus(t, c.As("shop-admin-token").Account.ChangePassword(ctx, "Pass-shop-admin-1!", "Brand-new-pass-1!"), 403); e.Code != "FRESH_SIGN_IN_REQUIRED" {
+	// a token that names no client is refused plainly, never sent to sign in again (EXA-1384)
+	if e := wantStatus(t, c.As("shop-admin-token").Account.ChangePassword(ctx, "", "Brand-new-pass-1!"), 403); e.Code == "FRESH_SIGN_IN_REQUIRED" || e.Code == "CONFIRM_NEEDED" {
 		t.Fatalf("plain token: %+v", e)
 	}
 	me := c.As(s.FreshTokens["shop-admin"]).Account
@@ -571,41 +570,30 @@ func TestLiveMyAccount(t *testing.T) {
 	if !sec.HasPassword || sec.Authenticator {
 		t.Fatalf("%+v", sec)
 	}
-	wantStatus(t, me.ChangePassword(ctx, "wrong", "Brand-new-pass-1!"), 422)
-	if err := me.ChangePassword(ctx, "Pass-shop-admin-1!", "Brand-new-pass-1!"); err != nil {
+	// qAuth asks no proof: the new password is enough, current is ignored
+	if err := me.ChangePassword(ctx, "not the current one", "Brand-new-pass-1!"); err != nil {
 		t.Fatal(err)
 	}
-	pw := "Brand-new-pass-1!"
-	_, _, err := me.Authenticator.Start(ctx, nil)
-	wantStatus(t, err, 403) // confirm it's you first
-	uri, _, err := me.Authenticator.Start(ctx, &Proof{Password: pw})
-	_ = uri
+	uri, _, err := me.Authenticator.Start(ctx, nil) // no password, no code
 	if err != nil || !strings.HasPrefix(uri, "otpauth:") {
 		t.Fatal(uri, err)
 	}
 	if err := me.Authenticator.Verify(ctx, "123456"); err != nil {
 		t.Fatal(err)
 	}
-	// the second step is the one proof (EXA-1179): no second password, and the password never stands in for it
-	wantStatus(t, me.Authenticator.Remove(ctx, Proof{}), 403)
-	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Password: pw}), 403)
-	wantStatus(t, me.Authenticator.Remove(ctx, Proof{Code: "000000"}), 422)
-	// a code alone removes it; a password sent along is not asked for, so a wrong one changes nothing
-	if err := me.Authenticator.Remove(ctx, Proof{Password: "nope", Code: "123456"}); err != nil {
+	if err := me.Authenticator.Remove(ctx, Proof{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := me.Authenticator.Start(ctx, &Proof{Password: pw}); err != nil {
+	if _, _, err := me.Authenticator.Start(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := me.Authenticator.Verify(ctx, "123456"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = me.RecoveryCodes(ctx, nil)
-	wantStatus(t, err, 403) // always confirmed, the first codes too
-	if codes := must(me.RecoveryCodes(ctx, &Proof{Password: pw, Code: "123456"}))(t); len(codes) != 10 {
+	if codes := must(me.RecoveryCodes(ctx, nil))(t); len(codes) != 10 { // the first codes, too
 		t.Fatal(codes)
 	}
-	if err := me.Authenticator.Remove(ctx, Proof{Password: pw, Code: "123456"}); err != nil {
+	if err := me.Authenticator.Remove(ctx, Proof{}); err != nil {
 		t.Fatal(err)
 	}
 	// a product's token lists and ends only its own client's sessions (EXA-1095): shop-admin's two browser
@@ -624,8 +612,8 @@ func TestLiveMyAccount(t *testing.T) {
 	wantStatus(t, app.Sessions.End(ctx, "sess-shop-admin-1"), 404)
 	// signing out everywhere from a product asks no proof (the app decides when an action needs a code),
 	// so it is not run here with cafe-admin's token: it would really end the sessions the other tests of
-	// this server read. shop-admin's, through an opaque token, is asked as before.
-	if n := must(me.Sessions.EndAll(ctx, Proof{Password: pw}))(t); n != 2 {
+	// this server read.
+	if n := must(me.Sessions.EndAll(ctx))(t); n != 2 {
 		t.Fatal(n)
 	}
 }
@@ -751,26 +739,20 @@ func TestLiveAppPasskeys(t *testing.T) {
 	}
 }
 
-// STEP_NEEDED keeps the server's ways (EXA-639): Begin answers a
-// *StepNeededError with them; the inline step (code) then passes and Begin
-// no longer asks for it.
-func TestLiveAppPasskeysStepNeeded(t *testing.T) {
+// Begin asks no inline step any more (EXA-1384): a sign-in from the password
+// alone is no 403 STEP_NEEDED (the test server has no passkey engine: 503);
+// the step calls still reach qAuth.
+func TestLiveAppPasskeysNoStepNeeded(t *testing.T) {
 	c, s := live(t)
 	ctx := context.Background()
 	pk := c.As(s.StepToken).Account.Passkeys()
 	_, err := pk.Begin(ctx, s.StepOrigin, false)
 	var step *StepNeededError
-	if !errors.As(err, &step) {
-		t.Fatalf("want *StepNeededError, got %T %v", err, err)
+	if errors.As(err, &step) || errors.Is(err, ErrStepNeeded) {
+		t.Fatalf("still STEP_NEEDED: %v", err)
 	}
-	if !reflect.DeepEqual(step.Ways, []string{StepWayCode}) || string(step.PasskeyAddFreshness) != `"session"` {
-		t.Fatalf("ways %v, freshness %s", step.Ways, step.PasskeyAddFreshness)
-	}
-	// still an *Error with its code, status and message
-	if e := wantStatus(t, err, 403); e.Code != CodeStepNeeded || e.Message == "" || !errors.Is(err, ErrStepNeeded) {
-		t.Fatalf("%+v", e)
-	}
-	st, err := pk.Step(ctx, s.StepOrigin, step.Ways[0])
+	wantStatus(t, err, 503)
+	st, err := pk.Step(ctx, s.StepOrigin, StepWayCode)
 	if err != nil || st.Way != StepWayCode {
 		t.Fatalf("%+v %v", st, err)
 	}
@@ -780,10 +762,4 @@ func TestLiveAppPasskeysStepNeeded(t *testing.T) {
 	if err := pk.VerifyStep(ctx, s.StepOrigin, StepWayCode, "", nil, "123456"); err != nil {
 		t.Fatal(err)
 	}
-	// fresh now: no STEP_NEEDED (the test server has no passkey engine: 503)
-	_, err = pk.Begin(ctx, s.StepOrigin, false)
-	if errors.As(err, &step) || errors.Is(err, ErrStepNeeded) {
-		t.Fatalf("still STEP_NEEDED: %v", err)
-	}
-	wantStatus(t, err, 503)
 }

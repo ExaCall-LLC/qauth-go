@@ -121,9 +121,9 @@ func (x *Devices) SignOut(ctx context.Context, deviceID string) error {
 // ("" = every app). keep names your own device (your ID token's sid, or
 // its device id) so it stays signed in; "" answers 400 (qAuth never
 // guesses which device is yours: use SignOutAllIncludingCurrent). It
-// answers how many. From your app this reaches across apps, so the person
-// confirms it's them: without a proof qAuth answers 403 CONFIRM_NEEDED
-// (SignOut and Update work on your app's own devices only, else 403
+// answers how many. From your app this reaches across apps; qAuth asks no
+// proof (the proof argument is ignored and never sent: your app decides,
+// Codes.Send and Codes.Check). (SignOut and Update work on your app's own devices only, else 403
 // NOT_YOUR_SESSION; List shows only your app's, the count of the rest is
 // DeviceList.OtherDevices).
 func (x *Devices) SignOutAll(ctx context.Context, typ, app, keep string, proof ...Proof) (int, error) {
@@ -137,10 +137,6 @@ func (x *Devices) SignOutAllIncludingCurrent(ctx context.Context, typ, app strin
 }
 
 func (x *Devices) signOutAll(ctx context.Context, typ, app, keep string, all bool, proof []Proof) (int, error) {
-	var body any
-	if len(proof) > 0 {
-		body = proof[0]
-	}
 	var out struct {
 		Count int `json:"count"`
 	}
@@ -148,13 +144,12 @@ func (x *Devices) signOutAll(ctx context.Context, typ, app, keep string, all boo
 	if all {
 		q.Set("includeCurrent", "true")
 	}
-	err := x.t.call(ctx, http.MethodDelete, "/v1/me/devices", q, body, &out)
+	err := x.t.call(ctx, http.MethodDelete, "/v1/me/devices", q, map[string]any{}, &out)
 	return out.Count, err
 }
 
 // PairingCode makes a single-use code to add a device to the app. It
-// needs a recent sign-in to your app (403 FRESH_SIGN_IN_REQUIRED);
-// clientID names your OAuth client when the token doesn't ("").
+// asks no new sign-in (your app decides); clientID names your OAuth client when the token doesn't ("").
 func (x *Devices) PairingCode(ctx context.Context, appID, clientID string) (*PairingCode, error) {
 	var out PairingCode
 	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/me/pairing-codes", url.Values{"client": {clientID}}, map[string]string{"appId": appID}, &out))
@@ -258,9 +253,7 @@ type SessionSettings struct {
 	// "default" (the tenant's rule). "always" is no value of it any more:
 	// qAuth saves it as SingleSignOn "quick_check".
 	ReverifyOnReuse json.RawMessage `json:"reverifyOnReuse,omitempty"`
-	// PasskeyAddFreshness: adding a passkey from the app's own page:
-	// "session" (default) or minutes since the sign-in's second step (a
-	// JSON string or number).
+	// PasskeyAddFreshness: retired (qAuth EXA-1384), ignored; always "session".
 	PasskeyAddFreshness json.RawMessage `json:"passkeyAddFreshness,omitempty"`
 	// PasskeyAddDevOrigins: the add-a-passkey API answers localhost origins too (development).
 	PasskeyAddDevOrigins bool `json:"passkeyAddDevOrigins"`

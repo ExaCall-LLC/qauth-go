@@ -162,23 +162,25 @@ err = me.Tokens.Revoke(ctx, tk.Key.ID)
 
 // my account
 sec, err := me.Account.Security(ctx)
-err = me.Account.ChangePassword(ctx, current, next)
-// a change to second steps needs the person to confirm it's them: their
-// password, plus a code when they have an authenticator app (403
-// CONFIRM_NEEDED says what is missing; never a set-up first)
-uri, secret, err := me.Account.Authenticator.Start(ctx, &qauth.Proof{Password: pw})   // show uri as a QR code
+err = me.Account.ChangePassword(ctx, "", next) // current is ignored
+// qAuth asks for no proof (password, code, passkey) before a change: your app decides
+// when an action needs a code (Codes.Send / Codes.Check). Answers to handle: 401
+// SESSION_ENDED (sign in again), 403 TOKEN_NEEDS_CLIENT (a token that names no client),
+// 403 EMAIL_CHECK_NEEDED (Data has emailCheck, the masked email: after an admin reset of
+// second steps the first new one asks the code POST /v1/me/confirm/email sent; send it as Proof.EmailCode)
+uri, secret, err := me.Account.Authenticator.Start(ctx, nil)   // show uri as a QR code
 err = me.Account.Authenticator.Verify(ctx, "123456")
-err = me.Account.Authenticator.Remove(ctx, qauth.Proof{Password: pw, Code: "123456"})
-sentTo, err := me.Account.Phone.Add(ctx, "+966512345678", &qauth.Proof{Password: pw})
+err = me.Account.Authenticator.Remove(ctx, qauth.Proof{})
+sentTo, err := me.Account.Phone.Add(ctx, "+966512345678", nil)
 err = me.Account.Phone.Verify(ctx, code)
-err = me.Account.Phone.Remove(ctx, qauth.Proof{Password: pw})
-codes, err := me.Account.RecoveryCodes(ctx, &qauth.Proof{Password: pw, Code: "123456"}) // always confirmed
-err = me.Account.RemovePasskey(ctx, passkeyID, qauth.Proof{Password: pw, Code: "123456"})
+err = me.Account.Phone.Remove(ctx, qauth.Proof{})
+codes, err := me.Account.RecoveryCodes(ctx, nil) // shown once
+err = me.Account.RemovePasskey(ctx, passkeyID, qauth.Proof{})
 
 // sessions
 ss, err := me.Account.Sessions.List(ctx)
 err = me.Account.Sessions.End(ctx, sessionID)
-n, err := me.Account.Sessions.EndAll(ctx, qauth.Proof{Password: pw}) // signs out everywhere; the person confirms it's them (403 CONFIRM_NEEDED)
+n, err := me.Account.Sessions.EndAll(ctx) // signs out everywhere
 st, err := me.Account.Sessions.State(ctx, sid, clientID)    // idle rules and seconds left
 st, err = me.Account.Sessions.Activity(ctx, sid, clientID)  // "still here", at most once a minute
 // instant sign-out: a context that ends the moment the session does (run websockets/streams under it)
@@ -459,6 +461,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.51.0** (2026-12-17): qAuth no longer asks for a proof, a code or a new sign-in before an action (EXA-1384): your app decides, with `Codes.Send` / `Codes.Check`. `Proof` and the proof arguments stay so code compiles, but `Proof.Password`, `Code` and `PhoneCode` (and the same fields of `NewAPIKey`, `UpdateAPIKey`, `NewPersonalToken`, `UpdatePersonalToken`) are deprecated, ignored and never sent; `Authenticator.Remove`, `Phone.Remove`, `RemovePasskey`, `Sessions.EndAll` and `Devices.SignOutAll` ignore their proof; `ChangePassword` sends only the new password. `Proof.EmailCode` stays (`Authenticator.Start`, `Phone.Add`, `RecoveryCodes`). The answers `CONFIRM_NEEDED` and `FRESH_SIGN_IN_REQUIRED` no longer exist; new: 401 `SESSION_ENDED`, 403 `TOKEN_NEEDS_CLIENT`, 403 `EMAIL_CHECK_NEEDED` (`Error.Data` has `emailCheck`). `passkeyAddFreshness` is retired (ignored). Nothing removed.
 - **0.50.0** (2026-12-17): one-time codes for the actions your app chooses to confirm (qAuth EXA-1384). `Person.Codes.Send(ctx, SendCodeOptions{Purpose, Via, Lang})` sends the signed-in person a code (verified email by default, `CodeViaPhone` for a confirmed phone) and answers `SentCode{ID, Via, To, Purpose, ExpiresAt}`; `Codes.Check(ctx, CheckCodeOptions{ID, Code, Purpose})` answers `CodeCheck{Valid, Reason, TriesLeft}` (`CodeReasonWrong`, `CodeReasonTooManyTries`, `CodeReasonExpired`, `CodeReasonUsed`, `CodeReasonNotFound`). `Purpose` is required on both. A request that comes too soon is a 429 `*Error` (`ErrRateLimited`) with `RetryAfter`; `IsNoWayToSendCode(err)` tells a person with no way to get the code (a 422) from other refusals. Additions only.
 - **0.49.0** (2026-12-16): who owns an account, and a level's Admin by level (qAuth EXA-1422). `Member.ManagedByOrgID` is the id of the organization that owns a managed account (`ManagedBy` is its name): show "Managed by X" only in other organizations. `MemberRole` and `MyOrgRole` gain `LevelName` (and `MemberRole.LevelID`): a level's built-in admin is now named just "Admin", so group by level when an app has more than one. Additions only.
 - **0.48.0** (2026-12-15): an IP allow-list for an organization's API keys (qAuth EXA-1293). `ValidateKeyOptions.ClientIP` is the address of the caller who presented the key, as your own trusted proxy saw it (never a header the caller can set); it is sent as `X-QAuth-Client-IP` and read only for a key with an address list. `KeyInfo.AddressLimited` is true for such a key. A key used from an address it does not allow, or with none, makes `ValidateKey` return `Valid: false` and an error that matches `ErrIPNotAllowed` (the customer used the key from another place) or `ErrIPRequired` (no usable address was sent: your own fault) (status 401, never kept in the cache, not a wrong-key attempt: don't count it as one). The key cache keeps one answer per key for a key without a list, and one per key and address for one with a list. Nothing changes for code that passes no address and for keys without a list. Needs the qAuth with address lists; against an older one the header is ignored.

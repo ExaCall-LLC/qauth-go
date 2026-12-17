@@ -15,10 +15,10 @@ import (
 // is your page's origin: the browser's answer must name it, and it must be
 // one of the tenant's related origins (its apps' redirect origins).
 //
-// Begin answers a *StepNeededError (403 STEP_NEEDED, with the ways this
-// person can confirm with) when their sign-in isn't fresh by the app's
-// passkeyAddFreshness: confirm inline with Step and VerifyStep, then Begin
-// again.
+// qAuth no longer asks a fresh sign-in or an inline step before a passkey is
+// added (EXA-1384): Begin goes on. The *StepNeededError handling (Step,
+// VerifyStep) is kept for older deployments; your app can ask its own code
+// first (Codes.Send and Codes.Check).
 type AppPasskeys struct{ t *transport }
 
 // Passkeys adds passkeys from the app's page (see AppPasskeys).
@@ -60,8 +60,9 @@ const (
 	StepWayEmail   = "email"   // a code by email (only for someone with no second step)
 )
 
-// StepNeededError is Begin's 403 STEP_NEEDED: the person's sign-in isn't
-// fresh by the app's passkeyAddFreshness. Ask them one of Ways on your page
+// StepNeededError is Begin's 403 STEP_NEEDED (a current qAuth no longer
+// answers it): the person's sign-in isn't
+// fresh enough (the retired passkeyAddFreshness). Ask them one of Ways on your page
 // (Step, then VerifyStep), then Begin again. No Ways: they have nothing to
 // confirm with inline; send them to sign in again with their second step.
 //
@@ -70,8 +71,7 @@ const (
 type StepNeededError struct {
 	// Ways: "passkey", "code", "sms", "email" (StepWay*), best first.
 	Ways []string `json:"ways"`
-	// PasskeyAddFreshness is the app's setting: "session" or minutes (a JSON
-	// string or number).
+	// PasskeyAddFreshness is retired (qAuth EXA-1384): ignored, "session".
 	PasskeyAddFreshness json.RawMessage `json:"passkeyAddFreshness,omitempty"`
 	// Refusal is qAuth's answer (Status 403, Code STEP_NEEDED, Message).
 	Refusal *Error `json:"-"`

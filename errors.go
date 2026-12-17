@@ -31,8 +31,10 @@ type Error struct {
 	// on 429 and some 503 answers); 0 when qAuth did not say.
 	RetryAfter time.Duration
 	// Data is what came with the refusal, when qAuth sent something (the
-	// envelope's data, as JSON), e.g. the ways to confirm with a 403
-	// STEP_NEEDED (Begin reads it into a *StepNeededError).
+	// envelope's data, as JSON), e.g. emailCheck (the masked email) with a
+	// 403 EMAIL_CHECK_NEEDED, or reason with a 401 SESSION_ENDED and a 403
+	// TOKEN_NEEDS_CLIENT. qAuth never asks for a proof before an action: your
+	// app decides (Codes.Send and Codes.Check).
 	Data json.RawMessage
 	// Err is the underlying cause, when there is one (network, JSON).
 	Err error
