@@ -1075,6 +1075,69 @@ type VerificationCheck struct {
 	TriesLeft int                 `json:"triesLeft"`
 }
 
+// CodeVia is where a one-time code for an action goes.
+type CodeVia string
+
+// The ways a code can go: the person's verified email (default) or confirmed phone.
+const (
+	CodeViaEmail CodeVia = "email"
+	CodeViaPhone CodeVia = "phone"
+)
+
+// SendCodeOptions asks for a one-time code for an action your app chose to confirm.
+type SendCodeOptions struct {
+	// Purpose is what the code is for, 1 to 64 characters on one line. The
+	// person sees it, so write it for them. Required.
+	Purpose string `json:"purpose"`
+	// Via is CodeViaEmail (default) or CodeViaPhone (only a number the person has confirmed).
+	Via CodeVia `json:"via,omitempty"`
+	// Lang is en or ar; left out, qAuth reads Accept-Language, else the message carries both.
+	Lang string `json:"lang,omitempty"`
+}
+
+// SentCode says where the code went (masked). The code itself is never in the answer.
+type SentCode struct {
+	// ID is sent back with the code to check it.
+	ID  string  `json:"id"`
+	Via CodeVia `json:"via"`
+	// To is the destination, masked.
+	To        string    `json:"to"`
+	Purpose   string    `json:"purpose"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// CheckCodeOptions checks the code the person typed.
+type CheckCodeOptions struct {
+	// ID is the id Codes.Send answered.
+	ID string `json:"id"`
+	// Code is what the person typed.
+	Code string `json:"code"`
+	// Purpose is the purpose your backend is about to act on (required): the
+	// code must be for exactly this. Never take it from the browser.
+	Purpose string `json:"purpose"`
+}
+
+// CodeReason is why a code did not pass. CodeReasonNotFound: no such code for
+// this person, app and purpose (they are never told apart).
+type CodeReason string
+
+// The reasons of a CodeCheck that is not Valid.
+const (
+	CodeReasonWrong        CodeReason = "wrong"
+	CodeReasonTooManyTries CodeReason = "too_many_tries"
+	CodeReasonExpired      CodeReason = "expired"
+	CodeReasonUsed         CodeReason = "used"
+	CodeReasonNotFound     CodeReason = "not_found"
+)
+
+// CodeCheck is the answer to a check: Valid (the code is spent), or why not.
+type CodeCheck struct {
+	Valid  bool       `json:"valid"`
+	Reason CodeReason `json:"reason,omitempty"`
+	// TriesLeft comes with CodeReasonWrong (nil otherwise).
+	TriesLeft *int `json:"triesLeft,omitempty"`
+}
+
 // VerificationVerdict is the answer to a code.
 type VerificationVerdict string
 

@@ -197,6 +197,14 @@ v, err = me.Verifications.Resend(ctx, v.RequestID, qauth.VerifyOptions{Channel: 
 used, err := me.Verifications.Consume(ctx, v.RequestID, "Money transfer", map[string]string{"amount": "500"})
 // 409 unless verified by this person for exactly these values, and never used
 
+// one-time codes for the actions your app chooses to confirm (qAuth EXA-1384): the code goes to this person only
+purpose := "Transfer 500 SAR" // built from the facts of the action on your backend, never taken from the browser
+sent, err := me.Codes.Send(ctx, qauth.SendCodeOptions{Purpose: purpose}) // ID, Via, To (masked), Purpose, ExpiresAt; Via: qauth.CodeViaPhone for a confirmed phone
+if qauth.IsNoWayToSendCode(err) { /* no verified email (or confirmed phone): offer another way */ }
+answer, err := me.Codes.Check(ctx, qauth.CheckCodeOptions{ID: sent.ID, Code: code, Purpose: purpose}) // Purpose is required
+if err == nil && answer.Valid { /* do the action, once */ } // else answer.Reason: qauth.CodeReasonWrong (answer.TriesLeft), ...TooManyTries, ...Expired, ...Used, ...NotFound
+// too soon: errors.Is(err, qauth.ErrRateLimited), (*qauth.Error).RetryAfter
+
 // add a passkey on your app's page (your server keeps the token; your page
 // runs navigator.credentials.create with begun.Options and posts the answer back)
 begun, err := me.Account.Passkeys().Begin(ctx, "https://app.example.com", false)
@@ -451,6 +459,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.50.0** (2026-12-17): one-time codes for the actions your app chooses to confirm (qAuth EXA-1384). `Person.Codes.Send(ctx, SendCodeOptions{Purpose, Via, Lang})` sends the signed-in person a code (verified email by default, `CodeViaPhone` for a confirmed phone) and answers `SentCode{ID, Via, To, Purpose, ExpiresAt}`; `Codes.Check(ctx, CheckCodeOptions{ID, Code, Purpose})` answers `CodeCheck{Valid, Reason, TriesLeft}` (`CodeReasonWrong`, `CodeReasonTooManyTries`, `CodeReasonExpired`, `CodeReasonUsed`, `CodeReasonNotFound`). `Purpose` is required on both. A request that comes too soon is a 429 `*Error` (`ErrRateLimited`) with `RetryAfter`; `IsNoWayToSendCode(err)` tells a person with no way to get the code (a 422) from other refusals. Additions only.
 - **0.49.0** (2026-12-16): who owns an account, and a level's Admin by level (qAuth EXA-1422). `Member.ManagedByOrgID` is the id of the organization that owns a managed account (`ManagedBy` is its name): show "Managed by X" only in other organizations. `MemberRole` and `MyOrgRole` gain `LevelName` (and `MemberRole.LevelID`): a level's built-in admin is now named just "Admin", so group by level when an app has more than one. Additions only.
 - **0.48.0** (2026-12-15): an IP allow-list for an organization's API keys (qAuth EXA-1293). `ValidateKeyOptions.ClientIP` is the address of the caller who presented the key, as your own trusted proxy saw it (never a header the caller can set); it is sent as `X-QAuth-Client-IP` and read only for a key with an address list. `KeyInfo.AddressLimited` is true for such a key. A key used from an address it does not allow, or with none, makes `ValidateKey` return `Valid: false` and an error that matches `ErrIPNotAllowed` (the customer used the key from another place) or `ErrIPRequired` (no usable address was sent: your own fault) (status 401, never kept in the cache, not a wrong-key attempt: don't count it as one). The key cache keeps one answer per key for a key without a list, and one per key and address for one with a list. Nothing changes for code that passes no address and for keys without a list. Needs the qAuth with address lists; against an older one the header is ignored.
 - **0.47.0** (2026-12-15): a deactivated person is allowed nothing (qAuth EXA-1260). `RecordAccess.Deactivated` is true on the rows of a deactivated person (the role stays given and counts for nothing until they are reactivated). Checks, lookups and `can()` for a deactivated person answer not allowed from qAuth, with no error code. Additions only.

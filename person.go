@@ -2,6 +2,7 @@ package qauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -19,6 +20,9 @@ type Person struct {
 	Tokens *PersonalTokens
 	// Verifications confirm a sensitive action with a one-time code.
 	Verifications *Verifications
+	// Codes confirm the actions YOUR app chooses to confirm, with a one-time code
+	// sent to this person only (EXA-1384).
+	Codes *Codes
 	// Account is the person's own account: password, factors, sessions.
 	Account *Account
 }
@@ -26,7 +30,7 @@ type Person struct {
 func newPerson(c *Client, token string) *Person {
 	t := c.bearer(token)
 	acc := &Account{t: t, Sessions: &Sessions{t: t}, Devices: &Devices{t: t}, Authenticator: &Authenticator{t: t}, Phone: &Phone{t: t}}
-	return &Person{c: c, t: t, token: token, Tokens: &PersonalTokens{t: t}, Verifications: &Verifications{t: t}, Account: acc}
+	return &Person{c: c, t: t, token: token, Tokens: &PersonalTokens{t: t}, Verifications: &Verifications{t: t}, Codes: &Codes{t: t}, Account: acc}
 }
 
 // Profile answers who the person is, and their organizations with their
@@ -150,6 +154,55 @@ func (x *Verifications) Consume(ctx context.Context, requestID, template string,
 	var out ConsumedVerification
 	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/verifications/"+seg(requestID)+"/consume", nil,
 		map[string]any{"template": template, "variables": variables}, &out))
+}
+
+// Codes are one-time codes for the actions your app chooses to confirm. Your
+// app decides when an action needs a code and enforces the answer; qAuth never
+// asks for one by itself. Call them from your backend with the person's own
+// access token (a JWT that names your app's client; never an API key, a
+// personal or a management token): Send mails or texts a code to that person
+// only, never to an address you name, and Check says whether what they typed
+// is right and spends the code. A code is bound to the person, your app and the
+// purpose; it works once, for 5 minutes, with 5 wrong tries (platform settings).
+//
+// Check on your backend, in the same request that does the action, and name
+// the purpose yourself (never take it from the browser): a valid answer that
+// only the browser saw proves nothing to your backend.
+type Codes struct{ t *transport }
+
+// Send sends the code. The purpose (required, 1 to 64 characters on one line)
+// is shown to the person and in the activity log: write it for them
+// ("Transfer 500 SAR"). Errors: 429 RATE_LIMITED with RetryAfter, and 422 with
+// IsNoWayToSendCode(err) when the person has no verified email or confirmed
+// phone for Via.
+func (x *Codes) Send(ctx context.Context, o SendCodeOptions) (*SentCode, error) {
+	var out SentCode
+	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/codes", nil, o, &out))
+}
+
+// Check checks what the person typed, for the code ID that Send answered and
+// the same Purpose (required). It answers Valid once (the code is spent), or
+// not Valid with a Reason: CodeReasonWrong (TriesLeft), CodeReasonTooManyTries,
+// CodeReasonExpired, CodeReasonUsed or CodeReasonNotFound. A check that comes
+// too soon after the last one is a 429 RATE_LIMITED *Error with RetryAfter and
+// costs no try.
+func (x *Codes) Check(ctx context.Context, o CheckCodeOptions) (*CodeCheck, error) {
+	var out CodeCheck
+	return ret(&out, x.t.call(ctx, http.MethodPost, "/v1/codes/check", nil, o, &out))
+}
+
+// IsNoWayToSendCode reports whether err is qAuth saying the person has no way
+// to get the code (no verified email, no confirmed phone, no sender): offer
+// another way or another check.
+func IsNoWayToSendCode(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusUnprocessableEntity {
+		return false
+	}
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal(e.Data, &d) == nil && d.Reason == "no_way"
 }
 
 // Account is the person's own account. Removing a factor or making new
