@@ -873,3 +873,66 @@ func TestAgentTokenOrgAndPermissions(t *testing.T) {
 	wantCode(t, RequireAgentPermission(nil, "docs:read"), ErrForbidden, 403)
 	wantCode(t, RequireAgentPermission(&Identity{Org: "o", Permissions: []string{"docs:read"}, PermissionsCarried: true}, "docs:read"), ErrForbidden, 403)
 }
+
+// EXA-1588 part b: an organization's MCP key is checked with qAuth, valid only at its own server.
+func TestVerifierAcceptsAnMCPKeyAtItsOwnServerOnly(t *testing.T) {
+	const server = "app-77"
+	f := newFakeQAuth(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "qmk_good" || r.Header.Get("X-Qauth-App") != server {
+			fail(w, 401, CodeUnauthorized, "The API key is not valid, or it was revoked or has expired.")
+			return
+		}
+		if r.Header.Get(HeaderClientIP) == "9.9.9.9" {
+			fail(w, 401, CodeIPNotAllowed, "not from here")
+			return
+		}
+		ok(w, map[string]any{"valid": true, "key": map[string]any{"id": "k1", "name": "n", "tenantId": "t", "orgId": "org-1", "kind": "key", "mcp": server,
+			"scopes": []string{}, "apps": []string{"api-1"}, "permissions": map[string][]string{"api-1": {"orbit:read", "orbit:deploy"}, "api-2": {"orbit:read"}}}})
+	})
+	c, _ := newTestClient(t, f.srv.URL)
+	v, _, _, _ := setup(t, func(cfg *VerifierConfig) {
+		cfg.ClientIDs = nil
+		cfg.Audiences = []string{"https://m.example.com/mcp"}
+		cfg.AcceptAgents = true
+		cfg.AcceptKeys = &AcceptKeys{Client: c, App: server}
+	})
+	id, err := v.VerifyWith(context.Background(), "qmk_good", VerifyCallOptions{ClientIP: "1.2.3.4"})
+	if err != nil || id.Kind != IdentityKindKey || id.MCP != server || id.Org != "org-1" || id.Subject != "key:k1" || !id.PermissionsCarried ||
+		strings.Join(id.Permissions, ",") != "orbit:deploy,orbit:read" || id.Agent {
+		t.Fatalf("key identity: %+v %v", id, err)
+	}
+	if err := RequireAgentPermission(id, "orbit:read"); err != nil {
+		t.Fatalf("a key's permission: %v", err)
+	}
+	if err := RequireAgentPermission(id, "orbit:admin"); err == nil {
+		t.Fatal("a permission the key does not hold")
+	}
+	// a wrong key, an address refusal, a key for another server (the answer names its own)
+	if _, err := v.Verify(context.Background(), "qmk_bad"); err == nil {
+		t.Fatal("a wrong key was accepted")
+	}
+	if _, err := v.VerifyWith(context.Background(), "qmk_good", VerifyCallOptions{ClientIP: "9.9.9.9"}); !errors.Is(err, ErrIPNotAllowed) {
+		t.Fatalf("an address refusal: %v", err)
+	}
+	other, _, _, _ := setup(t, func(cfg *VerifierConfig) {
+		cfg.ClientIDs = nil
+		cfg.Audiences = []string{"https://m.example.com/mcp"}
+		cfg.AcceptAgents = true
+		cfg.AcceptKeys = &AcceptKeys{Client: c, App: "app-99"}
+	})
+	if _, err := other.Verify(context.Background(), "qmk_good"); err == nil {
+		t.Fatal("a key was accepted at another server")
+	}
+	// a Verifier that takes no keys refuses one, and a plain API key stays refused
+	plain, _, _, _ := setup(t, func(cfg *VerifierConfig) {
+		cfg.ClientIDs = nil
+		cfg.Audiences = []string{"https://m.example.com/mcp"}
+		cfg.AcceptAgents = true
+	})
+	if _, err := plain.Verify(context.Background(), "qmk_good"); err == nil {
+		t.Fatal("a key was accepted without AcceptKeys")
+	}
+	if _, err := v.Verify(context.Background(), "qak_0123456789abcdef"); err == nil {
+		t.Fatal("a plain API key was accepted")
+	}
+}

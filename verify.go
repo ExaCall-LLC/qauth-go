@@ -63,6 +63,13 @@ type VerifierConfig struct {
 	// tenant's issuer (qAuth does not check who owns the address; the issuer says whose token it is). Every other
 	// token is checked as before (ClientIDs). Identity.Agent says which it was.
 	AcceptAgents bool
+	// AcceptKeys also accepts an organization's MCP keys (qmk_…) for this MCP server (EXA-1588): they are checked
+	// with qAuth (POST /auth/validate, through Client.ValidateKey) and are valid only for the server named in
+	// AcceptKeys.App. Use it together with AcceptAgents. The answer's Identity has Kind IdentityKindKey, the key's
+	// organization (Org), its permissions cut to the server's list (Permissions) and the server's id (MCP);
+	// Subject is "key:<id>". A kept answer (Client WithKeyCache) holds a revoked key for its time: leave the cache off
+	// (the default) at an MCP server, or keep it to a few seconds. Pass the caller's address with VerifyWith when a key may carry an address list.
+	AcceptKeys *AcceptKeys
 	// Leeway is the allowed clock difference for exp, nbf and iat.
 	// 0 means 60 seconds; a negative value means none.
 	Leeway time.Duration
@@ -102,6 +109,21 @@ const (
 	IdentityKindAgent = "agent"
 	IdentityKindKey   = "key"
 )
+
+// AcceptKeys says how an MCP server checks its organizations' keys: through a Client (an API key of yours is not
+// needed: the key itself is what is checked) and the id of the MCP server app in qAuth.
+type AcceptKeys struct {
+	Client *Client
+	// App is the MCP server app's id: a key made for another server is refused.
+	App string
+}
+
+// VerifyCallOptions narrows one Verify call.
+type VerifyCallOptions struct {
+	// ClientIP is the caller's address as YOUR OWN trusted proxy saw it (never a header the caller can set). An MCP key
+	// with an address list is refused unless it is on the list (ErrIPNotAllowed), or with ErrIPRequired when none is given.
+	ClientIP string
+}
 
 // Identity is who a verified access token speaks for.
 type Identity struct {
@@ -267,9 +289,17 @@ var accessTyps = []string{"jwt", "at+jwt", "application/at+jwt"}
 // CodeWrongIssuer, CodeWrongClient, CodeBadSignature, CodeTokenMalformed...);
 // CodeKeysUnavailable (503) when the issuer's keys could not be fetched.
 func (v *Verifier) Verify(ctx context.Context, token string) (*Identity, error) {
+	return v.VerifyWith(ctx, token, VerifyCallOptions{})
+}
+
+// VerifyWith is Verify with options (the caller's address for an MCP key's address list).
+func (v *Verifier) VerifyWith(ctx context.Context, token string, o VerifyCallOptions) (*Identity, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, tokenErr(CodeTokenMissing, "No access token was sent.", nil)
+	}
+	if strings.HasPrefix(token, "qmk_") {
+		return v.verifyKey(ctx, token, o)
 	}
 	if v.cfg.AcceptAgents && (strings.HasPrefix(token, "qak_") || !strings.Contains(token, ".")) {
 		// an MCP server takes the signed tokens of agent sign-in only: a plain API key or a personal access token
@@ -449,8 +479,8 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 // minutes); qAuth re-checks the person's access every time the agent refreshes.
 func RequireAgentPermission(id *Identity, perm string) error {
 	switch {
-	case id == nil || !id.Agent || id.Org == "":
-		return &Error{Status: 403, Code: CodeForbidden, Message: "This is not an AI agent's token for an organization."}
+	case id == nil || (!id.Agent && id.Kind != IdentityKindKey) || id.Org == "":
+		return &Error{Status: 403, Code: CodeForbidden, Message: "This is not an AI agent's token or an MCP key for an organization."}
 	case !id.PermissionsCarried:
 		return &Error{Status: 403, Code: CodePermissionsNotCarried,
 			Message: "The token does not carry the person's permissions (the list was too long): ask GET /v1/me/permissions with this token."}
@@ -698,4 +728,35 @@ func (v *Verifier) getJSON(ctx context.Context, url string, out any) error {
 		return fmt.Errorf("HTTP %d from %s (redirects are not followed)", res.StatusCode, url)
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, maxDoc)).Decode(out)
+}
+
+// verifyKey checks an organization's MCP key with qAuth (never offline): valid only at the server named in AcceptKeys.
+func (v *Verifier) verifyKey(ctx context.Context, token string, o VerifyCallOptions) (*Identity, error) {
+	ak := v.cfg.AcceptKeys
+	if ak == nil || ak.Client == nil || ak.App == "" {
+		return nil, tokenErr(CodeNotAccessToken, "An MCP key is not accepted at this server.", nil)
+	}
+	kc, err := ak.Client.ValidateKey(ctx, token, ValidateKeyOptions{App: ak.App, ClientIP: o.ClientIP})
+	if err != nil {
+		return nil, err // an address refusal (ErrIPNotAllowed, ErrIPRequired) or qAuth unreachable: as the client says
+	}
+	if !kc.Valid || kc.Key == nil || kc.Key.MCP != ak.App {
+		return nil, tokenErr(CodeNotAccessToken, "The MCP key is not valid, or it was revoked or has expired.", nil)
+	}
+	seen := map[string]bool{}
+	perms := []string{}
+	for _, list := range kc.Key.Permissions {
+		for _, p := range list {
+			if !seen[p] {
+				seen[p] = true
+				perms = append(perms, p)
+			}
+		}
+	}
+	slices.Sort(perms)
+	id := &Identity{Subject: "key:" + kc.Key.ID, Kind: IdentityKindKey, MCP: kc.Key.MCP, Org: kc.Key.OrgID, Permissions: perms, PermissionsCarried: true, Token: token}
+	if kc.Key.ExpiresAt != nil {
+		id.ExpiresAt = *kc.Key.ExpiresAt
+	}
+	return id, nil
 }

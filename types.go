@@ -476,7 +476,7 @@ type SSOSpec struct {
 type APIKey struct {
 	ID    string `json:"id"`
 	OrgID string `json:"orgId"`
-	// Kind is m2m (a machine's key) or pat (a person's token).
+	// Kind is m2m (a machine's key), pat (a person's token) or key (an organization's MCP key).
 	Kind        string     `json:"kind,omitempty"`
 	UserID      string     `json:"userId,omitempty"`
 	Permissions []string   `json:"permissions,omitempty"`
@@ -1229,6 +1229,8 @@ type KeyInfo struct {
 	// CreatedVia is the app whose token minted the key; nil for keys made
 	// in qAuth's Console or Portal.
 	CreatedVia *KeyCreatedVia `json:"createdVia,omitempty"`
+	// MCP is the MCP server app's id an MCP key is for (empty for any other key).
+	MCP string `json:"mcp,omitempty"`
 	// AddressLimited: the key has an address list (qAuth never says which
 	// addresses). The answer holds for the address you gave only.
 	AddressLimited bool `json:"addressLimited,omitempty"`
