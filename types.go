@@ -795,6 +795,15 @@ type NewSubOrg struct {
 	// NoAdmin is the explicit form of leaving AdminEmail out; not together
 	// with an AdminEmail.
 	NoAdmin bool `json:"noAdmin,omitempty"`
+	// AdminName, AdminLanguage ("ar" or "en") and AdminPhone (E.164) describe
+	// the first admin (all optional, with AdminEmail): the name of a new
+	// account and the greeting in its email, the language of the email and
+	// the accept page (kept as a new account's preferred language), and a
+	// phone saved as not verified (no SMS or call is sent). An existing
+	// account is never changed. A wrong value is a 422 with field errors.
+	AdminName     string `json:"adminName,omitempty"`
+	AdminLanguage string `json:"adminLanguage,omitempty"`
+	AdminPhone    string `json:"adminPhone,omitempty"`
 	// Deprecated: LevelID (the old single level) is refused when set: give Levels.
 	LevelID string `json:"levelId,omitempty"`
 	// IsolatedDirectory: its own new account pool, chosen here only.

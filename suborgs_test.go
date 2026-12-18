@@ -78,3 +78,31 @@ func TestSubOrgsInviteFirstAdminIdempotencyKey(t *testing.T) {
 		t.Fatalf("headers: %q", hdrs)
 	}
 }
+
+// EXA-1601: the person's name, language and phone go in the body of InviteFirstAdmin
+// (only when given), and a child is created with AdminName, AdminLanguage and AdminPhone.
+func TestSubOrgsFirstAdminPersonDetails(t *testing.T) {
+	ctx := context.Background()
+	c, got := recordsServer(t, map[string]any{"orgId": "c1", "invited": true, "invitationId": "inv-1"})
+	org := c.WithKey("qak_x").Org("p1")
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "boss@x.test", FirstAdminName("Sara Harbi"), FirstAdminLanguage("ar"), FirstAdminPhone("+966501234821")); err != nil {
+		t.Fatal(err)
+	}
+	b := (*got)[0].body
+	if b["email"] != "boss@x.test" || b["name"] != "Sara Harbi" || b["language"] != "ar" || b["phone"] != "+966501234821" {
+		t.Fatalf("%+v", b)
+	}
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "plain@x.test"); err != nil {
+		t.Fatal(err)
+	}
+	if b := (*got)[1].body; len(b) != 1 || b["email"] != "plain@x.test" {
+		t.Fatalf("nothing extra is sent when nothing is given: %+v", b)
+	}
+	if _, err := org.SubOrgs.Create(ctx, NewSubOrg{Name: "Acme", AdminEmail: "boss@x.test", AdminName: "Sara Harbi", AdminLanguage: "en", AdminPhone: "+966501234821"}); err != nil {
+		t.Fatal(err)
+	}
+	b = (*got)[2].body
+	if b["adminName"] != "Sara Harbi" || b["adminLanguage"] != "en" || b["adminPhone"] != "+966501234821" {
+		t.Fatalf("%+v", b)
+	}
+}

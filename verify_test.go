@@ -793,6 +793,37 @@ func TestVerifyAgentTokenForMCPResource(t *testing.T) {
 	}
 }
 
+// EXA-1588: the MCP server app the token is for, the kind of caller, and no plain keys at an MCP server.
+func TestAgentTokenMCPClaimKindAndNoPlainKeys(t *testing.T) {
+	const resource = "https://docs.example.com/mcp"
+	v, f, k, _ := setup(t, func(c *VerifierConfig) {
+		c.ClientIDs = nil
+		c.Audiences = []string{resource}
+		c.AcceptAgents = true
+	})
+	agent := func(over map[string]any) map[string]any {
+		c := claimsFor(f, map[string]any{"client_id": "qac_abc", "aud": resource, "act": map[string]any{"sub": "qac_abc"}, "jti": "agt_1"})
+		for k, v := range over {
+			c[k] = v
+		}
+		return c
+	}
+	id, err := v.Verify(context.Background(), sign(t, k, agent(map[string]any{"mcp": "app-77"})))
+	if err != nil || id.Kind != IdentityKindAgent || id.MCP != "app-77" {
+		t.Fatalf("mcp claim and kind: %+v %v", id, err)
+	}
+	if id, err = v.Verify(context.Background(), sign(t, k, agent(nil))); err != nil || id.Kind != IdentityKindAgent || id.MCP != "" {
+		t.Fatalf("a token made before the mcp claim: %+v %v", id, err)
+	}
+	for _, opaque := range []string{"qak_0123456789abcdef", "pat-0123456789abcdef"} {
+		_, err := v.Verify(context.Background(), opaque)
+		wantCode(t, err, ErrNotAccessToken, 401)
+	}
+	if IdentityKindKey != "key" {
+		t.Fatal("the key kind is spelled key")
+	}
+}
+
 // EXA-1082 part B: the organization the person chose and their permissions travel in the agent token.
 func TestAgentTokenOrgAndPermissions(t *testing.T) {
 	const resource = "https://docs.example.com/mcp"

@@ -96,6 +96,13 @@ type VerifierConfig struct {
 	Now func() time.Time
 }
 
+// The kinds of caller at an MCP server (Identity.Kind): an AI agent's token from agent sign-in, or an
+// organization's MCP key (checked through qAuth).
+const (
+	IdentityKindAgent = "agent"
+	IdentityKindKey   = "key"
+)
+
 // Identity is who a verified access token speaks for.
 type Identity struct {
 	// Subject is the person's (or machine's) id: the token's sub.
@@ -110,6 +117,11 @@ type Identity struct {
 	// person (only with VerifierConfig.AcceptAgents); ClientID is then the
 	// agent's client.
 	Agent bool
+	// Kind says what kind of caller the token is: IdentityKindAgent for an AI agent's token ("" for any other).
+	Kind string
+	// MCP is the id of the MCP server app the token was made for (the token's mcp claim; EXA-1588): set for an
+	// agent's token made since qAuth gave MCP servers their own apps, empty on an older one.
+	MCP string
 	// Org is the organization the person chose when they let the agent in (the token's org claim):
 	// the agent acts for them in that organization only. Set for agent tokens (empty otherwise).
 	Org string
@@ -259,6 +271,11 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Identity, error) 
 	if token == "" {
 		return nil, tokenErr(CodeTokenMissing, "No access token was sent.", nil)
 	}
+	if v.cfg.AcceptAgents && (strings.HasPrefix(token, "qak_") || !strings.Contains(token, ".")) {
+		// an MCP server takes the signed tokens of agent sign-in only: a plain API key or a personal access token
+		// (both opaque) is refused here, so a script's broad key can't be pasted into an agent (EXA-1588)
+		return nil, tokenErr(CodeNotAccessToken, "A plain API key or personal access token is not accepted at an MCP server.", nil)
+	}
 	alg, kid, typ, err := peekHeader(token)
 	if err != nil {
 		return nil, tokenErr(CodeTokenMalformed, "The access token is not a signed JWT.", err)
@@ -407,6 +424,8 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 	iss, _ := all["iss"].(string)
 	id := &Identity{Subject: sub, ClientID: client, Issuer: iss, ExpiresAt: exp, Agent: agent, Token: token, Claims: all}
 	if agent {
+		id.Kind = IdentityKindAgent
+		id.MCP, _ = all["mcp"].(string)
 		id.Org, _ = all["org"].(string)
 		if list, ok := all["permissions"].([]any); ok {
 			id.PermissionsCarried = true

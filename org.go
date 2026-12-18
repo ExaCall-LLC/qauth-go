@@ -399,7 +399,12 @@ type FirstAdmin struct {
 // one narrow thing a parent's own key (qauth:org:suborgs) may do for a
 // child's people. An existing account becomes the child's Owner at once; a
 // new person is emailed an invitation that makes them Owner when they
-// accept. With IdempotencyKey a retry answers the first answer, with no second
+// accept. FirstAdminName, FirstAdminLanguage and FirstAdminPhone describe the
+// person (all optional): the email greets them by name and arrives in their
+// language, and a new account gets the name, the preferred language and the
+// phone (not verified; qAuth sends no SMS or call for it). An existing
+// account is never changed. A wrong value is a 422 with field errors; a
+// resend keeps the details. With IdempotencyKey a retry answers the first answer, with no second
 // email. 409 admin_exists once the child has an admin, 409 invite_pending
 // while an invitation waits; 404 for a child that is not a direct child.
 func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, opts ...CreateOption) (*FirstAdmin, error) {
@@ -411,8 +416,18 @@ func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, o
 	if o.idempotencyKey != "" {
 		t = t.withHeader("Idempotency-Key", o.idempotencyKey)
 	}
+	body := map[string]string{"email": email}
+	if o.name != "" {
+		body["name"] = o.name
+	}
+	if o.language != "" {
+		body["language"] = o.language
+	}
+	if o.phone != "" {
+		body["phone"] = o.phone
+	}
 	var out FirstAdmin
-	return ret(&out, t.call(ctx, http.MethodPost, x.o.p("/suborgs/"+seg(childID)+"/first-admin"), nil, map[string]string{"email": email}, &out))
+	return ret(&out, t.call(ctx, http.MethodPost, x.o.p("/suborgs/"+seg(childID)+"/first-admin"), nil, body, &out))
 }
 
 // ResendFirstAdmin gives the child's pending first-admin invitation a new
@@ -432,7 +447,25 @@ func (x *SubOrgs) CancelFirstAdmin(ctx context.Context, childID string) error {
 // CreateOption changes how SubOrgs.Create and SubOrgs.InviteFirstAdmin send their request.
 type CreateOption func(*createOptions)
 
-type createOptions struct{ idempotencyKey string }
+type createOptions struct{ idempotencyKey, name, language, phone string }
+
+// FirstAdminName is the person's display name (InviteFirstAdmin, optional): the
+// name of a new account and the greeting in the invitation. An existing
+// account's name is never changed.
+func FirstAdminName(name string) CreateOption { return func(o *createOptions) { o.name = name } }
+
+// FirstAdminLanguage is the person's language, "ar" or "en" (InviteFirstAdmin,
+// optional): the invitation email and the accept page use it, and it becomes a
+// new account's preferred language.
+func FirstAdminLanguage(lang string) CreateOption {
+	return func(o *createOptions) { o.language = lang }
+}
+
+// FirstAdminPhone is the person's phone in E.164, such as +966501234821
+// (InviteFirstAdmin, optional): saved on a new account as not verified. qAuth
+// sends no SMS or call for it; the person verifies it later as usual. An
+// existing account's phone is never changed.
+func FirstAdminPhone(phone string) CreateOption { return func(o *createOptions) { o.phone = phone } }
 
 // IdempotencyKey sends an Idempotency-Key (1 to 255 printable characters,
 // one you make per creation): a retry with the same key and request
