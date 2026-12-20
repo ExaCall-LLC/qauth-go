@@ -70,6 +70,15 @@ type VerifierConfig struct {
 	// Subject is "key:<id>". A kept answer (Client WithKeyCache) holds a revoked key for its time: leave the cache off
 	// (the default) at an MCP server, or keep it to a few seconds. Pass the caller's address with VerifyWith when a key may carry an address list.
 	AcceptKeys *AcceptKeys
+	// TrustedMCP makes this Verifier (at one of YOUR APIs) also accept the tokens an MCP server got for your API by
+	// exchanging an AI agent's token for the person (RFC 8693; EXA-1843): the ids of the MCP server apps (their app ids
+	// in qAuth) you trust. Put your API's id (its audience) in Audiences, the tenant's issuer in Issuers (exactly one);
+	// ClientIDs may be empty. An exchanged token has no client_id and an act chain of exactly two levels: the MCP
+	// server, then the agent's client; it is accepted only when the outer actor is in TrustedMCP and is the token's mcp
+	// claim, and the chain is not deeper or shallower. Identity.Exchanged says which it was; Identity.ActChain is the
+	// chain (outermost first), MCP the server, Org the organization and Permissions what the person holds in your API
+	// cut to the server's list and the scope asked. The token lives ten minutes at most.
+	TrustedMCP []string
 	// Leeway is the allowed clock difference for exp, nbf and iat.
 	// 0 means 60 seconds; a negative value means none.
 	Leeway time.Duration
@@ -108,6 +117,8 @@ type VerifierConfig struct {
 const (
 	IdentityKindAgent = "agent"
 	IdentityKindKey   = "key"
+	// IdentityKindExchanged: a token an MCP server got for your API by exchanging an agent's token (TrustedMCP).
+	IdentityKindExchanged = "exchanged"
 )
 
 // AcceptKeys says how an MCP server checks its organizations' keys: through a Client (an API key of yours is not
@@ -139,8 +150,15 @@ type Identity struct {
 	// person (only with VerifierConfig.AcceptAgents); ClientID is then the
 	// agent's client.
 	Agent bool
-	// Kind says what kind of caller the token is: IdentityKindAgent for an AI agent's token ("" for any other).
+	// Kind says what kind of caller the token is: IdentityKindAgent for an AI agent's token, IdentityKindExchanged for a
+	// token an MCP server exchanged for your API ("" for any other).
 	Kind string
+	// Exchanged is true for a token an MCP server got by exchanging an agent's token (only with
+	// VerifierConfig.TrustedMCP): ClientID is then empty, MCP is the server, ActChain is [server, agent's client].
+	Exchanged bool
+	// ActChain is the delegation chain of the token (act claim, RFC 8693), outermost first: the agent's client for an
+	// agent's token, the MCP server then the agent's client for an exchanged one. Empty for any other token.
+	ActChain []string
 	// MCP is the id of the MCP server app the token was made for (the token's mcp claim; EXA-1588): set for an
 	// agent's token made since qAuth gave MCP servers their own apps, empty on an older one.
 	MCP string
@@ -230,7 +248,18 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if cfg.AcceptAgents && len(cfg.Audiences) == 0 {
 		return nil, errors.New("qauth: VerifierConfig.AcceptAgents needs Audiences (your MCP server's resource URL)")
 	}
-	if len(cfg.ClientIDs) == 0 && !cfg.AcceptAgents {
+	if len(cfg.TrustedMCP) > 0 {
+		if len(cfg.Issuers) != 1 {
+			return nil, errors.New("qauth: VerifierConfig.TrustedMCP needs exactly one issuer (your tenant's issuer, pinned)")
+		}
+		if len(cfg.Audiences) == 0 {
+			return nil, errors.New("qauth: VerifierConfig.TrustedMCP needs Audiences (your API's id)")
+		}
+		if slices.Contains(cfg.TrustedMCP, "") {
+			return nil, errors.New("qauth: VerifierConfig.TrustedMCP holds an empty MCP server id")
+		}
+	}
+	if len(cfg.ClientIDs) == 0 && !cfg.AcceptAgents && len(cfg.TrustedMCP) == 0 {
 		return nil, errors.New("qauth: VerifierConfig.ClientIDs is required")
 	}
 	for _, iss := range cfg.Issuers {
@@ -437,8 +466,19 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 		}
 	}
 	client, _ := all["client_id"].(string)
+	if client == "" && len(v.cfg.TrustedMCP) > 0 {
+		if chain, nested := actChain(all); nested {
+			return v.checkExchanged(all, token, sub, exp, chain)
+		}
+	}
 	if client == "" {
 		return nil, tokenErr(CodeWrongClient, "The token names no client (client_id).", nil)
+	}
+	// an agent's own token has ONE level of act: a chain is an exchanged token, never an agent's
+	if _, nested := actChain(all); nested {
+		if !slices.Contains(v.cfg.ClientIDs, client) {
+			return nil, tokenErr(CodeWrongClient, "The token was issued to a client this API does not accept.", nil)
+		}
 	}
 	agent := v.cfg.AcceptAgents && isAgentClaim(all, client)
 	if !agent && !slices.Contains(v.cfg.ClientIDs, client) {
@@ -453,6 +493,9 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 	}
 	iss, _ := all["iss"].(string)
 	id := &Identity{Subject: sub, ClientID: client, Issuer: iss, ExpiresAt: exp, Agent: agent, Token: token, Claims: all}
+	if chain, _ := actChain(all); agent && len(chain) > 0 {
+		id.ActChain = chain
+	}
 	if agent {
 		id.Kind = IdentityKindAgent
 		id.MCP, _ = all["mcp"].(string)
@@ -470,6 +513,58 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 	return id, nil
 }
 
+// actChain reads the act claim as a chain of subjects, outermost first. nested says whether it has more than one level
+// or is shaped as a chain at all (a nested act): the mark of an exchanged token.
+func actChain(all map[string]any) (chain []string, nested bool) {
+	cur, ok := all["act"].(map[string]any)
+	for ok && len(chain) < 8 {
+		sub, _ := cur["sub"].(string)
+		chain = append(chain, sub)
+		next, has := cur["act"]
+		if !has {
+			return chain, len(chain) > 1
+		}
+		cur, ok = next.(map[string]any)
+		if !ok {
+			return chain, true // an act that is not an object: malformed, never a plain agent's
+		}
+	}
+	return chain, len(chain) > 1 || ok
+}
+
+// checkExchanged accepts an exchanged token (TrustedMCP): no client_id, an act chain of exactly two levels whose outer
+// actor is the token's mcp claim and one of the MCP servers you trust.
+func (v *Verifier) checkExchanged(all map[string]any, token, sub string, exp time.Time, chain []string) (*Identity, error) {
+	reject := func(msg string) (*Identity, error) { return nil, tokenErr(CodeWrongClient, msg, nil) }
+	mcp, _ := all["mcp"].(string)
+	if len(chain) != 2 || chain[0] == "" || chain[1] == "" || mcp == "" || chain[0] != mcp {
+		return reject("The token's act chain is not an MCP server acting for an agent.")
+	}
+	if !slices.Contains(v.cfg.TrustedMCP, mcp) {
+		return reject("The token was made for an MCP server this API does not trust.")
+	}
+	aud, err := audiences(all)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(v.cfg.Audiences, func(a string) bool { return slices.Contains(aud, a) }) {
+		return nil, tokenErr(CodeWrongAudience, "The token is not meant for this API.", nil)
+	}
+	iss, _ := all["iss"].(string)
+	id := &Identity{Subject: sub, Issuer: iss, ExpiresAt: exp, Token: token, Claims: all, Kind: IdentityKindExchanged, Exchanged: true, MCP: mcp, ActChain: chain}
+	id.Org, _ = all["org"].(string)
+	if list, ok := all["permissions"].([]any); ok {
+		id.PermissionsCarried = true
+		id.Permissions = make([]string, 0, len(list))
+		for _, p := range list {
+			if s, ok := p.(string); ok {
+				id.Permissions = append(id.Permissions, s)
+			}
+		}
+	}
+	return id, nil
+}
+
 // RequireAgentPermission checks that the person an AI agent acts for holds perm in your API, in the
 // organization they chose (the token's permissions claim). It returns nil when they do, a 403
 // FORBIDDEN *Error when they don't (or the token is no agent's or names no organization), and a 403
@@ -479,7 +574,7 @@ func (v *Verifier) checkClaims(all map[string]any, token string) (*Identity, err
 // minutes); qAuth re-checks the person's access every time the agent refreshes.
 func RequireAgentPermission(id *Identity, perm string) error {
 	switch {
-	case id == nil || (!id.Agent && id.Kind != IdentityKindKey) || id.Org == "":
+	case id == nil || (!id.Agent && !id.Exchanged && id.Kind != IdentityKindKey) || id.Org == "":
 		return &Error{Status: 403, Code: CodeForbidden, Message: "This is not an AI agent's token or an MCP key for an organization."}
 	case !id.PermissionsCarried:
 		return &Error{Status: 403, Code: CodePermissionsNotCarried,
