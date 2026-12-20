@@ -265,10 +265,34 @@ type SessionSettings struct {
 	// and access emails name as the sender: "person" (default), "org" or "none".
 	EmailChannel string `json:"emailChannel,omitempty"`
 	InviterShown string `json:"inviterShown,omitempty"`
+	// Channels: the channel this app sends through for each kind (qAuth
+	// EXA-1695), by id or (when you write) name; "" = the tenant's default of
+	// the kind. Email is the same setting as EmailChannel (the older name).
+	// A channel left out of a save (nil here, or a nil kind inside) keeps its
+	// saved value; a pointer to "" = the default. To clear the email channel use
+	// Channels.Email = &empty (EmailChannel "" is left out of the JSON).
+	Channels *SessionChannels `json:"channels,omitempty"`
 	// Deprecated: retired with the embedded add-a-passkey page (always false).
 	EmbedPasskeyPage bool `json:"embedPasskeyPage"`
 	// Deprecated: retired (always false).
 	EmbedPasskeyDevOrigins bool `json:"embedPasskeyDevOrigins"`
+}
+
+// SessionChannels is the channel an app chose for each kind of send: one of
+// the tenant's OWN channels of that kind (another tenant's or another kind's
+// is refused). Each kind is a pointer: nil (left out of a save) keeps the saved
+// value, a pointer to "" clears it (the tenant's default of the kind), a
+// pointer to a value sets it. On a read, every kind is set ("" = the default).
+type SessionChannels struct {
+	// Email: invitations, access notices, password resets, email codes.
+	Email *string `json:"email,omitempty"`
+	// SMS: text messages through an SMS channel.
+	SMS *string `json:"sms,omitempty"`
+	// WhatsApp: WhatsApp sign-in and confirmation codes.
+	WhatsApp *string `json:"whatsapp,omitempty"`
+	// OTP: the code provider (sign-in, second-step and quick-check codes by
+	// SMS and phone call, and their checks).
+	OTP *string `json:"otp,omitempty"`
 }
 
 // OrgSessionSettings are an organization's stricter settings for one app

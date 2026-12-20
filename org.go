@@ -555,13 +555,13 @@ func (x *OrgBranding) Get(ctx context.Context, appID string) (*Branding, error) 
 	return ret(&out, x.o.t.call(ctx, http.MethodGet, x.o.p("/branding"), url.Values{"app": {appID}}, nil, &out))
 }
 
-// Set sets the look (people only).
+// Set sets the look (an admin with settings rights, or the organization's own key with the settings scope).
 func (x *OrgBranding) Set(ctx context.Context, appID string, s BrandingSpec) (*Branding, error) {
 	var out Branding
 	return ret(&out, x.o.t.call(ctx, http.MethodPut, x.o.p("/branding"), url.Values{"app": {appID}}, s, &out))
 }
 
-// Remove removes the override (people only).
+// Remove removes the override (the same rights).
 func (x *OrgBranding) Remove(ctx context.Context, appID string) error {
 	return x.o.t.call(ctx, http.MethodDelete, x.o.p("/branding"), url.Values{"app": {appID}}, nil, nil)
 }
@@ -578,19 +578,19 @@ func (x *OrgDesign) Get(ctx context.Context, appID string) (*DesignView, error) 
 	return ret(&out, x.o.t.call(ctx, http.MethodGet, x.o.p("/design"), url.Values{"app": {appID}}, nil, &out))
 }
 
-// Set saves the look (people only: admins with settings rights).
+// Set saves the look (admins with settings rights, or the organization's own key with the settings scope).
 func (x *OrgDesign) Set(ctx context.Context, appID string, s BrandingSpec) (*DesignView, error) {
 	var out DesignView
 	return ret(&out, x.o.t.call(ctx, http.MethodPut, x.o.p("/design"), url.Values{"app": {appID}}, s, &out))
 }
 
-// Reset removes the look: the organization inherits again (people only).
+// Reset removes the look: the organization inherits again (the same rights).
 func (x *OrgDesign) Reset(ctx context.Context, appID string) error {
 	return x.o.t.call(ctx, http.MethodDelete, x.o.p("/design"), url.Values{"app": {appID}}, nil, nil)
 }
 
 // AddPicture keeps a picture (PNG, JPEG, WebP or GIF) for the design; use
-// its Hash in a panel background or an image block (people only).
+// its Hash in a panel background or an image block (the same rights).
 func (x *OrgDesign) AddPicture(ctx context.Context, data []byte) (*DesignFile, error) {
 	var out DesignFile
 	body := map[string]string{"data": base64.StdEncoding.EncodeToString(data)}
@@ -598,7 +598,7 @@ func (x *OrgDesign) AddPicture(ctx context.Context, data []byte) (*DesignFile, e
 }
 
 // Handovers hand an organization's admin role over to someone new (EXA-1100).
-// Signed-in people only: a key is always refused (403).
+// A key with the scope `qauth:org:members` and the power to appoint owners may start one; the rights decide, not whether the caller is a person.
 type Handovers struct{ o *OrgClient }
 
 // Start names the new admin and what happens to the current ones. The person
