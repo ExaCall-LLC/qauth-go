@@ -404,8 +404,8 @@ type FirstAdmin struct {
 // language, and a new account gets the name, the preferred language and the
 // phone (not verified; qAuth sends no SMS or call for it). An existing
 // account is never changed. A wrong value is a 422 with field errors; a
-// resend keeps the details. With IdempotencyKey a retry answers the first answer, with no second
-// email. FirstAdminAppID names the web or mobile app the invitation is sent
+// resend keeps the details. With IdempotencyKey a retry by the same key answers the first answer,
+// with no second email. FirstAdminAppID names the web or mobile app the invitation is sent
 // as (optional). 409 admin_exists once the child has an admin, 409 invite_pending
 // while an invitation waits; 404 for a child that is not a direct child.
 func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, opts ...CreateOption) (*FirstAdmin, error) {
@@ -476,8 +476,10 @@ func FirstAdminPhone(phone string) CreateOption { return func(o *createOptions) 
 // Your key must be allowed to send as it: your organization can use the app,
 // and, for a key that names APIs, the app uses every API the key names or
 // calls only APIs the key names (403 otherwise; 422 when the id is not one of
-// the tenant's web or mobile apps). A resend keeps it unless that app was
-// deleted. Left out, qAuth picks the app.
+// the tenant's web or mobile apps). A resend keeps it, and is refused once
+// that app was deleted (cancel and invite again). Left out, qAuth picks an app
+// your key may send as; 422 when there is none and an email is due (the
+// tenant's admins have to open a sign-in app to your organization).
 func FirstAdminAppID(appID string) CreateOption { return func(o *createOptions) { o.appID = appID } }
 
 // IdempotencyKey sends an Idempotency-Key (1 to 255 printable characters,

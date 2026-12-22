@@ -385,7 +385,7 @@ fmt.Print(res.Text) // res.Result: dry-run | applied | no-changes | refused | fa
 
 ```go
 bff, err := qauth.NewBFF(qauth.BFFConfig{
-	Issuer: "https://acme.qapps.dev", ClientID: clientID, ClientSecret: secret, // secret empty: a public client
+	Issuer: "https://acme.qapps.dev", ClientID: clientID, // no ClientSecret: a qAuth app has none (PKCE)
 	RedirectURI: "https://portal.example.com/auth/callback",
 	Store:       store, // qauth.SessionStore (Redis, a database); &qauth.MemoryStore{} is for development
 })
@@ -461,6 +461,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.59.0** (2026-12-22): `NewSubOrg.AdminAppID` names the web or mobile app a child's first admin is emailed as when the child is created (qAuth EXA-1915). `OrgLevels` gains `APIAccess` and `AccessNote`, answered by `SetLevels`, and `Partial`, set when part of the answer could not be read (absent then means unknown, not empty) (EXA-1912). Nothing removed.
 - **0.58.0** (2026-12-22): a parent's key can name the app of a child's first-admin invitation (qAuth EXA-1906): `org.SubOrgs.InviteFirstAdmin(ctx, childID, email, qauth.FirstAdminAppID(appID))` sends it as that web or mobile app (its name, sign-in address and email channel). The key must be allowed to send as it: its organization can use the app, and, for a key naming APIs, the app uses every API the key names or calls only APIs the key names. Needs a qAuth server with this change; an older one ignores the field. Nothing else changes.
 - **0.57.0** (2026-12-20): MCP servers call their APIs for the person (qAuth EXA-1843). New `ExchangeClient` (`NewExchangeClient(ExchangeConfig{Issuer, ClientID, ClientSecret})`, then `Exchange(ctx, agentToken, ExchangeOptions{Resource, Scope})`: RFC 8693 token exchange with the server's own credential; a refusal is an `*Error` whose `Code` is the OAuth error), `ExchangedToken`. New `VerifierConfig.TrustedMCP` (at your API: accept the tokens trusted MCP servers got by exchanging an agent's token; `Audiences` = your API's id, exactly one issuer), `IdentityKindExchanged`, `Identity.Exchanged` and `Identity.ActChain` (also set on an agent's token: `[agentClient]`); `RequireAgentPermission` accepts an exchanged identity. Additive. An agent verifier no longer takes a token that carries a nested `act` chain as an agent's. See [MCP servers](../../docs/mcp-servers.md#call-your-apis-for-the-person).
 - **0.56.0** (2026-12-19): each app chooses a channel of every kind (qAuth EXA-1695). `SessionSettings.Channels` (`*SessionChannels{Email, SMS, WhatsApp, OTP}`, each a `*string`: the id, or on a write the name, of one of your own channels of that kind; a pointer to "" = the tenant's default; nil = left out, keeps the saved value; to clear the email channel set `Channels.Email` to a pointer to ""). `EmailChannel` is the older name of `Channels.Email` and keeps working. Additive: a channel left out of a save keeps its saved value (an older SDK that does not know `channels` clears nothing); `""` is the default. Changing a channel is a security setting. Upgrade notes: [Versioning](../../docs/versioning.md).

@@ -145,6 +145,16 @@ type HandoverStarted struct {
 type OrgLevels struct {
 	OrgID  string              `json:"orgId"`
 	Levels map[string][]string `json:"levels"`
+	// APIAccess is the organization's access to the API a level change was
+	// made in ("active", "pending" or "off"); empty on a read, and when it
+	// could not be read after the change (Partial).
+	APIAccess string `json:"apiAccess,omitempty"`
+	// AccessNote says so when a level was given and the access is not active.
+	AccessNote string `json:"accessNote,omitempty"`
+	// Partial: the change is stored, but part of this answer could not be
+	// read. What is absent is then unknown, not empty (an app missing from
+	// Levels, APIAccess): read the levels again.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Profile is the signed-in person and their organizations.
@@ -804,6 +814,14 @@ type NewSubOrg struct {
 	AdminName     string `json:"adminName,omitempty"`
 	AdminLanguage string `json:"adminLanguage,omitempty"`
 	AdminPhone    string `json:"adminPhone,omitempty"`
+	// AdminAppID is the web or mobile app the first admin's email is sent as
+	// (optional, with AdminEmail). Your key must be allowed to send as it (403
+	// otherwise; 422 when the id is not one of the tenant's web or mobile apps).
+	// Left out with an organization's key, qAuth picks an app the key may send
+	// as. When it may send as none and an email is due, the answer is 422 and
+	// nothing is created: naming one would not help, the tenant has to open a
+	// sign-in app to the key's organization.
+	AdminAppID string `json:"adminAppId,omitempty"`
 	// Deprecated: LevelID (the old single level) is refused when set: give Levels.
 	LevelID string `json:"levelId,omitempty"`
 	// IsolatedDirectory: its own new account pool, chosen here only.

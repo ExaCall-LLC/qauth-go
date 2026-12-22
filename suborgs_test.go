@@ -125,3 +125,22 @@ func TestSubOrgsFirstAdminAppID(t *testing.T) {
 		t.Fatalf("%+v", (*got)[1].body)
 	}
 }
+
+// EXA-1915: the app a child's first admin is emailed as, at creation.
+func TestSubOrgsCreateAdminAppID(t *testing.T) {
+	ctx := context.Background()
+	c, got := recordsServer(t, map[string]any{"org": map[string]any{"id": "c1", "name": "Acme"}, "adminExisting": false})
+	org := c.WithKey("qak_x").Org("p1")
+	if _, err := org.SubOrgs.Create(ctx, NewSubOrg{Name: "Acme", AdminEmail: "boss@x.test", AdminAppID: "app-9"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := org.SubOrgs.Create(ctx, NewSubOrg{Name: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	if body := (*got)[0].body; body["adminAppId"] != "app-9" {
+		t.Fatalf("%+v", body)
+	}
+	if _, has := (*got)[1].body["adminAppId"]; has {
+		t.Fatalf("left out unless named: %+v", (*got)[1].body)
+	}
+}
