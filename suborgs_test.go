@@ -106,3 +106,22 @@ func TestSubOrgsFirstAdminPersonDetails(t *testing.T) {
 		t.Fatalf("%+v", b)
 	}
 }
+
+// EXA-1906: the app the invitation is sent as goes in the body, only when named.
+func TestSubOrgsFirstAdminAppID(t *testing.T) {
+	ctx := context.Background()
+	c, got := recordsServer(t, map[string]any{"orgId": "c1", "invited": true, "invitationId": "inv-1"})
+	org := c.WithKey("qak_x").Org("p1")
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "boss@x.test", FirstAdminAppID("app-9")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := org.SubOrgs.InviteFirstAdmin(ctx, "c1", "boss@x.test"); err != nil {
+		t.Fatal(err)
+	}
+	if b := (*got)[0].body; b["appId"] != "app-9" {
+		t.Fatalf("%+v", b)
+	}
+	if _, has := (*got)[1].body["appId"]; has {
+		t.Fatalf("%+v", (*got)[1].body)
+	}
+}
