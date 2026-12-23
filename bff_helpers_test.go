@@ -71,6 +71,7 @@ type fakeIdP struct {
 	noRefreshTok bool
 	noEndSession bool
 	revocation   bool
+	failRevoke   bool
 	nextSid      int
 	lastAuth     url.Values
 
@@ -108,11 +109,29 @@ func newFakeIdP(t *testing.T, secret string) *fakeIdP {
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []json.RawMessage{b}})
 	})
 	mux.HandleFunc("/token", x.token)
+	// as qAuth answers for an app people sign in to: it has no secret, so Basic is
+	// refused here; a revoked refresh token takes its whole sign-in with it
 	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(b))
+		if r.Header.Get("Authorization") != "" || form.Get("client_id") != bffClient {
+			x.tokenErr(w, 401, "invalid_client")
+			return
+		}
 		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.failRevoke {
+			x.tokenErr(w, 500, "server_error")
+			return
+		}
 		x.revoked = append(x.revoked, string(b))
-		x.mu.Unlock()
+		if ri := x.refresh[form.Get("token")]; ri != nil {
+			for _, v := range x.refresh {
+				if v.family == ri.family {
+					v.used = true
+				}
+			}
+		}
 	})
 	mux.HandleFunc("/end_session", func(w http.ResponseWriter, r *http.Request) {
 		if hint := r.URL.Query().Get("id_token_hint"); hint != "" {
@@ -146,12 +165,13 @@ func (x *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	x.mu.Lock()
 	x.calls = append(x.calls, tokenCall{Form: form, Auth: auth})
 	x.mu.Unlock()
-	if x.secret != "" {
-		if auth != "Basic "+base64.StdEncoding.EncodeToString([]byte(bffClient+":"+x.secret)) {
-			x.tokenErr(w, 401, "invalid_client")
-			return
-		}
-	} else if form.Get("client_id") != bffClient {
+	// an app people sign in to: the token endpoint takes the client's name from
+	// the form or from Basic, and never checks a secret
+	id, _, basic := r.BasicAuth()
+	if !basic {
+		id = form.Get("client_id")
+	}
+	if id != bffClient {
 		x.tokenErr(w, 400, "invalid_client")
 		return
 	}

@@ -19,7 +19,10 @@ import (
 // With several instances, implement LockingStore too and use a store that
 // has it in production.
 type SessionStore interface {
-	// Get answers the value; ok is false when there is none or it expired.
+	// Get answers the value; ok is false when there is none or it expired. When
+	// it fails it must return an error, never "not found", and it must read from
+	// the primary, not from a replica that may lag: sign-out reads a record again
+	// to tell whether a delete that failed was applied.
 	Get(ctx context.Context, key string) (value string, ok bool, err error)
 	// Set saves the value; it disappears after ttl.
 	Set(ctx context.Context, key, value string, ttl time.Duration) error
@@ -36,6 +39,18 @@ type SessionStore interface {
 type LockingStore interface {
 	SessionStore
 	Lock(ctx context.Context, key string, ttl time.Duration) (unlock func(), err error)
+}
+
+// TakingStore is an optional addition to a SessionStore: Take answers the value
+// and deletes it in one step (Redis GETDEL, SQL DELETE ... RETURNING), so of
+// two callers only one gets it. The BFF takes a sign-in attempt with it when
+// its callback is loaded, so that the code is sent once. Without it the BFF
+// reads and deletes under Lock (LockingStore); with neither, only within one
+// process, and two instances can still both send the code when the callback is
+// loaded twice at once.
+type TakingStore interface {
+	SessionStore
+	Take(ctx context.Context, key string) (value string, ok bool, err error)
 }
 
 // MemoryStore is an in-process store for development and tests ONLY:
@@ -75,6 +90,18 @@ func (s *MemoryStore) Get(_ context.Context, key string) (string, bool, error) {
 	}
 	if !e.exp.After(s.now()) {
 		delete(s.m, key)
+		return "", false, nil
+	}
+	return e.v, true, nil
+}
+
+// Take is Get and Delete in one step (TakingStore).
+func (s *MemoryStore) Take(_ context.Context, key string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.m[key]
+	delete(s.m, key)
+	if !ok || !e.exp.After(s.now()) {
 		return "", false, nil
 	}
 	return e.v, true, nil

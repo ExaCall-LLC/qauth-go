@@ -354,6 +354,9 @@ func (x *SubOrgs) List(ctx context.Context) (*Page[Org], error) {
 // it was created with): the matching child as a list of one, or an empty
 // list. It shows only what List shows you, never another parent's child.
 func (x *SubOrgs) ByExternalID(ctx context.Context, externalID string) (*Page[Org], error) {
+	if externalID == "" {
+		return nil, errNoExternalID
+	}
 	return list[Org](ctx, x.o.t, x.o.p("/suborgs"), url.Values{"externalId": {externalID}})
 }
 
@@ -365,7 +368,8 @@ func (x *SubOrgs) ByExternalID(ctx context.Context, externalID string) (*Page[Or
 //
 // With IdempotencyKey, a retry is safe: the same key and the same request
 // within qAuth's window (24 hours by default) answer the same child, never
-// a second one; another request with that key is refused (409).
+// a second one; another request with that key is refused (409). The
+// FirstAdmin options have no effect here: describe the first admin in s.
 func (x *SubOrgs) Create(ctx context.Context, s NewSubOrg, opts ...CreateOption) (*CreatedSubOrg, error) {
 	var o createOptions
 	for _, f := range opts {

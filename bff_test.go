@@ -67,7 +67,8 @@ func TestBFFLoginMethodAndHints(t *testing.T) {
 	}
 }
 
-func TestBFFSignInConfidential(t *testing.T) {
+// an app people sign in to has no secret: one that is set is never sent (EXA-2060)
+func TestBFFSignInWithASecretSetNeverSendsIt(t *testing.T) {
 	g := newBFFRig(t, "sh")
 	res := g.signIn(signInOpts{returnTo: "/reports?x=1"})
 	if res.StatusCode != 302 || res.Header.Get("Location") != "/reports?x=1" {
@@ -85,7 +86,7 @@ func TestBFFSignInConfidential(t *testing.T) {
 	}
 	call := g.fake.calls[len(g.fake.calls)-1]
 	if call.Form.Get("grant_type") != "authorization_code" || call.Form.Get("redirect_uri") != bffRedirect || len(call.Form.Get("code_verifier")) < 43 ||
-		call.Auth == "" || call.Form.Get("client_secret") != "" || call.Form.Get("client_id") != "" {
+		call.Auth != "" || call.Form.Get("client_secret") != "" || call.Form.Get("client_id") != bffClient {
 		t.Fatalf("token call %+v", call)
 	}
 	me := bffServe(g.bff.Me, bffReq("GET", "/auth/me", g.jar, nil, nil))
@@ -174,7 +175,13 @@ func TestBFFCallbackStateMismatches(t *testing.T) {
 	if r.StatusCode != 302 {
 		t.Fatalf("genuine: %d", r.StatusCode)
 	}
-	no(path, good, "STATE_EXPIRED") // replay
+	// loaded again by the same browser: on to the page, with no new session (EXA-2251)
+	again := bffServe(g.bff.Callback, bffReq("GET", path, nil, map[string]string{"Cookie": good}, nil))
+	if again.StatusCode != 302 || len(again.Header.Values("Set-Cookie")) != 0 {
+		t.Fatalf("again: %d", again.StatusCode)
+	}
+	g.clk.advance(61)
+	no(path, good, "STATE_EXPIRED") // later: a replay
 }
 
 func TestBFFCallbackFailures(t *testing.T) {
@@ -364,7 +371,7 @@ func TestBFFIdleAndAbsoluteLifetimes(t *testing.T) {
 	if g.signedIn(g.jar) {
 		t.Fatal("idle must end it")
 	}
-	if g.store.Len() != 0 {
+	if g.store.Len() != callbackMarks {
 		t.Fatalf("the ended session left %d entries", g.store.Len())
 	}
 	h := newBFFRig(t, "", func(c *BFFConfig) { c.IdleTimeout = 600 * time.Second; c.AbsoluteTimeout = 1800 * time.Second })
@@ -454,7 +461,7 @@ func TestBFFRefreshInvalidGrantEndsTheSession(t *testing.T) {
 		}
 	})
 	g.clk.advance(250)
-	if g.signedIn(g.jar) || g.store.Len() != 0 {
+	if g.signedIn(g.jar) || g.store.Len() != callbackMarks {
 		t.Fatalf("must be signed out, store %d", g.store.Len())
 	}
 }
@@ -572,7 +579,7 @@ func TestBFFLogoutSendsTheHintAndEndsTheQAuthSignIn(t *testing.T) {
 	}
 	stale := newJar()
 	stale.m["__Host-session"] = g.jar.m["__Host-session"]
-	if g.signedIn(stale) || g.store.Len() != 0 {
+	if g.signedIn(stale) || g.store.Len() != callbackMarks {
 		t.Fatalf("the session must be gone, store %d", g.store.Len())
 	}
 }
@@ -793,7 +800,7 @@ func TestBFFRefreshAfterLogoutDoesNotResurrect(t *testing.T) {
 		t.Fatal(out.StatusCode)
 	}
 	<-done
-	if g.signedIn(g.jar) || g.store.Len() != 0 {
+	if g.signedIn(g.jar) || g.store.Len() != callbackMarks {
 		t.Fatalf("the refresh brought the session back (store %d)", g.store.Len())
 	}
 }
@@ -981,6 +988,12 @@ func TestBFFLogoutRevokesTheLatestRefreshToken(t *testing.T) {
 	g := newBFFRig(t, "sh")
 	g.fake.set(func(x *fakeIdP) { x.revocation = true })
 	g.signIn()
+	first := ""
+	g.fake.set(func(x *fakeIdP) {
+		for k := range x.refresh {
+			first = k
+		}
+	})
 	g.clk.advance(250)
 	g.fake.set(func(x *fakeIdP) { x.refreshDelay = 80 * time.Millisecond })
 	done := make(chan struct{})
@@ -994,12 +1007,12 @@ func TestBFFLogoutRevokesTheLatestRefreshToken(t *testing.T) {
 	g.fake.mu.Lock()
 	defer g.fake.mu.Unlock()
 	latest := ""
-	for k, v := range g.fake.refresh {
-		if !v.used {
+	for k := range g.fake.refresh {
+		if k != first {
 			latest = k
 		}
 	}
-	if latest == "" || len(g.fake.revoked) != 1 || !strings.Contains(g.fake.revoked[0], "token="+latest+"&") {
+	if len(g.fake.refresh) != 2 || len(g.fake.revoked) != 1 || !strings.Contains(g.fake.revoked[0], "token="+latest+"&") {
 		t.Fatalf("latest %q, revoked %v", latest, g.fake.revoked)
 	}
 }
@@ -1107,3 +1120,6 @@ func TestBFFIndexCapEndsTheOldestSessions(t *testing.T) {
 		}
 	}
 }
+
+// callbackMarks is what a sign-in's callback leaves for a second load of it: two entries that expire by themselves.
+const callbackMarks = 2

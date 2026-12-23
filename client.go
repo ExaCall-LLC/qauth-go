@@ -106,14 +106,21 @@ func (c *Client) WithKey(apiKey string) *KeyClient {
 	return &KeyClient{t: &transport{c: c, header: http.Header{"X-Api-Key": {apiKey}}}}
 }
 
-// BackendClient is your app's backend acting with a management token
-// (qak_...) that carries "tenant.verifications": it sends one-time codes and
-// checks them. The token opens nothing else.
-type BackendClient struct{ t *transport }
+// BackendClient is your app's backend acting with a management token: one
+// time codes (tenant.verifications) and the tenant API (backend.go). What
+// each call needs is a right on the token.
+type BackendClient struct {
+	t *transport
+	// Orgs are your tenant's organizations.
+	Orgs *BackendOrgs
+	// Roles are your apps' permissions and roles.
+	Roles *BackendRoles
+}
 
 // WithToken acts as your app's backend with a management token.
 func (c *Client) WithToken(managementToken string) *BackendClient {
-	return &BackendClient{t: &transport{c: c, header: http.Header{"Authorization": {"Bearer " + managementToken}}}}
+	t := &transport{c: c, header: http.Header{"Authorization": {"Bearer " + managementToken}}}
+	return &BackendClient{t: t, Orgs: &BackendOrgs{t}, Roles: &BackendRoles{t}}
 }
 
 // StartVerification sends a code to a phone or an email by a way, with

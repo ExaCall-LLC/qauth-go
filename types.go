@@ -362,6 +362,16 @@ type AddedMember struct {
 	Existing bool `json:"existing"`
 	// Invited: an invitation email went out.
 	Invited bool `json:"invited,omitempty"`
+	// AcceptURL: an invitation made without an email channel; the link comes
+	// back once, to hand to the person. JoinsOrgID is the organization they
+	// join when they accept.
+	AcceptURL  string `json:"acceptUrl,omitempty"`
+	JoinsOrgID string `json:"joinsOrgId,omitempty"`
+	// AccessAdded and AccessNotAdded: the limited apps of the roles given
+	// that the person was let in to, and those the caller may not add them to
+	// (an Owner does).
+	AccessAdded    []AccessApp `json:"accessAdded,omitempty"`
+	AccessNotAdded []AccessApp `json:"accessNotAdded,omitempty"`
 }
 
 // Invitation is an invitation to an organization.
@@ -407,6 +417,15 @@ type SentInvitation struct {
 	Sent       bool       `json:"sent"`
 	// AcceptURL only with Send=false. Shown once; whoever has it can accept.
 	AcceptURL string `json:"acceptUrl,omitempty"`
+	// Outcome is "invited", or "access_given": the person is already a member
+	// and was given access to the app, so there is no invitation (Member,
+	// AccessGiven, Notified, Apps).
+	Outcome        string         `json:"outcome,omitempty"`
+	Member         *InvitedMember `json:"member,omitempty"`
+	AccessGiven    bool           `json:"accessGiven,omitempty"`
+	Notified       bool           `json:"notified,omitempty"`
+	Apps           []string       `json:"apps,omitempty"`
+	AccessNotAdded []AccessApp    `json:"accessNotAdded,omitempty"`
 }
 
 // OrgDomain is an email domain of an organization.
@@ -1316,4 +1335,26 @@ func cloneJSON(v any) any {
 		return out
 	}
 	return v
+}
+
+// AccessApp is an app named in an answer about sign-in access.
+type AccessApp struct {
+	AppID string `json:"appId"`
+	Name  string `json:"name"`
+}
+
+// InvitedMember is the member an invitation gave access to.
+type InvitedMember struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Name  string `json:"name,omitempty"`
+}
+
+// RolesUpdated answers giving roles. AccessAdded: the limited apps the person
+// was let in to; AccessNotAdded: those the caller may not add them to (an
+// Owner does).
+type RolesUpdated struct {
+	Updated        bool        `json:"updated"`
+	AccessAdded    []AccessApp `json:"accessAdded,omitempty"`
+	AccessNotAdded []AccessApp `json:"accessNotAdded,omitempty"`
 }

@@ -26,7 +26,6 @@ import (
 //
 //	bff, err := qauth.NewBFF(qauth.BFFConfig{
 //		Issuer: "https://acme.qapps.dev", ClientID: "web-client-id",
-//		ClientSecret: os.Getenv("QAUTH_CLIENT_SECRET"), // leave out for a public client (PKCE only)
 //		RedirectURI:  "https://portal.example.com/auth/callback",
 //		Store:        store, // Redis, a database, ... (MemoryStore is for development only)
 //	})
@@ -74,8 +73,9 @@ type BFFConfig struct {
 	Issuer string
 	// ClientID is your app's client id.
 	ClientID string
-	// ClientSecret is your app's client secret (a confidential client). Empty:
-	// a public client (PKCE alone protects the code).
+	// Deprecated: ClientSecret is ignored and never sent. An app people sign in
+	// to has no secret (PKCE protects the sign-in), and qAuth refused to revoke
+	// the refresh token at sign-out when one came with the call. Leave it empty.
 	ClientSecret string
 	// RedirectURI is the callback address registered for the app, absolute
 	// (https://, or http:// on localhost).
@@ -303,6 +303,9 @@ func NewBFF(cfg BFFConfig) (*BFF, error) {
 		return nil, errors.New("qauth: the session and flow cookies need different names")
 	}
 	b.session, b.flow = sc, fc
+	if cfg.ClientSecret != "" {
+		slog.Warn("qauth bff: BFFConfig.ClientSecret is ignored and never sent: an app people sign in to has no secret. Remove it.")
+	}
 	b.hc = cfg.HTTPClient
 	if b.hc == nil {
 		b.hc = &http.Client{CheckRedirect: noRedirect}
@@ -435,18 +438,34 @@ func (b *BFF) Callback(w http.ResponseWriter, r *http.Request) {
 		fail(400, "STATE_MISMATCH", "This sign-in was not started in this browser. Please try again.")
 		return
 	}
-	key := "f:" + sha256Hex(state)
+	h := sha256Hex(state)
+	key, underway, outcome := "f:"+h, "f:u:"+h, "f:o:"+h
 	raw, ok, err := b.store.Get(ctx, key)
+	if err == nil && ok { // an attempt works once
+		// said before it is taken: a load that finds the attempt gone finds this
+		_ = b.store.Set(ctx, underway, "1", callbackKeep)
+		raw, ok, err = b.take(ctx, key)
+	}
 	if err != nil {
 		b.fail(w, storeErr(err))
 		return
 	}
-	_ = b.store.Delete(ctx, key) // an attempt works once
 	var flow bffFlow
 	if !ok || json.Unmarshal([]byte(raw), &flow) != nil {
-		fail(400, "STATE_EXPIRED", "This sign-in expired or was already used. Please try again.")
+		b.secondLoad(w, r, flowSpec, underway, outcome)
 		return
 	}
+	// The attempt is this load's alone now. A browser that drops it for a second
+	// load must not stop it: the second one waits for what comes of it.
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), callbackKeep)
+	defer stop()
+	r = r.WithContext(ctx)
+	signedIn := false
+	defer func() {
+		if !signedIn {
+			_ = b.store.Set(context.WithoutCancel(ctx), outcome, "{}", callbackKeep)
+		}
+	}()
 	if e := q.Get("error"); e != "" {
 		fail(400, "SIGN_IN_REFUSED", "qAuth did not sign you in ("+cleanCode(e)+").")
 		return
@@ -506,7 +525,9 @@ func (b *BFF) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	// session fixation: whatever session cookie the browser sent is ended, and a new id is made
 	if c, err := r.Cookie(b.session.Name); err == nil && bffSessionID.MatchString(c.Value) {
-		_ = b.end(ctx, sha256Hex(c.Value))
+		if err := b.end(ctx, sha256Hex(c.Value)); err != nil { // the sign-in goes on either way
+			slog.Warn("qauth bff: the session store failed, so the old session was not ended at sign-in")
+		}
 	}
 	now := b.nowMs()
 	sid, _ := claims["sid"].(string)
@@ -520,10 +541,94 @@ func (b *BFF) Callback(w http.ResponseWriter, r *http.Request) {
 		b.fail(w, storeErr(err))
 		return
 	}
+	signedIn = true
+	done, _ := json.Marshal(callbackOutcome{ReturnTo: &flow.ReturnTo, Session: sha256Hex(id)})
+	_ = b.store.Set(ctx, outcome, string(done), callbackKeep)
 	b.session.set(w, id, int(b.absolute/time.Second))
 	flowSpec.clear(w)
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, SafeReturnTo(flow.ReturnTo, b.home), http.StatusFound)
+}
+
+// callbackKeep is how long a callback's marks are kept, and callbackWait how
+// long a second load of it waits for the first.
+const callbackKeep = time.Minute
+
+var callbackWait = 5 * time.Second
+
+// callbackOutcome is what came of a callback: where the person wanted to go
+// when it signed them in, nothing when it did not.
+type callbackOutcome struct {
+	ReturnTo *string `json:"r,omitempty"`
+	Session  string  `json:"s,omitempty"` // the new session, hashed
+}
+
+// take reads a value and deletes it, so that of two callers only one gets it.
+func (b *BFF) take(ctx context.Context, key string) (value string, ok bool, err error) {
+	if t, is := b.store.(TakingStore); is {
+		return t.Take(ctx, key)
+	}
+	err = b.indexed(ctx, key, func() error {
+		var err error
+		if value, ok, err = b.store.Get(ctx, key); err != nil || !ok {
+			return err
+		}
+		_ = b.store.Delete(ctx, key) // it expires, and qAuth takes a code once
+		return nil
+	})
+	return value, ok, err
+}
+
+// secondLoad answers a callback whose attempt another load has: the same
+// browser (its cookie was checked), so where the person wanted to go, but only
+// if that load signed them in. It sets no cookie: the session is the first
+// load's to give.
+func (b *BFF) secondLoad(w http.ResponseWriter, r *http.Request, flow cookieSpec, underway, outcome string) {
+	ctx := r.Context()
+	for end := time.Now().Add(callbackWait); ; {
+		raw, ok, err := b.store.Get(ctx, outcome)
+		if err != nil {
+			b.fail(w, storeErr(err))
+			return
+		}
+		if ok {
+			var o callbackOutcome
+			if json.Unmarshal([]byte(raw), &o) == nil && o.ReturnTo != nil {
+				// an earlier session on this browser that still works (ending
+				// it may have failed): not sent on into it
+				old, err := b.load(ctx, r, true)
+				if err != nil {
+					b.fail(w, err)
+					return
+				}
+				if old != nil && old.h != o.Session {
+					break
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, SafeReturnTo(*o.ReturnTo, b.home), http.StatusFound)
+				return
+			}
+			break
+		}
+		if _, on, err := b.store.Get(ctx, underway); err != nil || !on {
+			break
+		}
+		if time.Now().After(end) {
+			// still running: its cookie stays, so a reload can still find the outcome
+			flow = cookieSpec{}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if e := r.URL.Query().Get("error"); e != "" {
+		b.signInFailed(w, r, flow, 400, "SIGN_IN_REFUSED", "qAuth did not sign you in ("+cleanCode(e)+").")
+		return
+	}
+	b.signInFailed(w, r, flow, 400, "STATE_EXPIRED", "This sign-in expired or was already used. Please try again.")
 }
 
 func cleanCode(s string) string {
@@ -541,7 +646,9 @@ func cleanCode(s string) string {
 }
 
 func (b *BFF) signInFailed(w http.ResponseWriter, r *http.Request, flow cookieSpec, status int, code, message string) {
-	flow.clear(w)
+	if flow.Name != "" { // none: the attempt's cookie is left as it is
+		flow.clear(w)
+	}
 	if e := b.cfg.ErrorRedirect; e != "" {
 		w.Header().Set("Cache-Control", "no-store")
 		target := SafeReturnTo(e, "/")
@@ -581,6 +688,7 @@ func (b *BFF) fail(w http.ResponseWriter, err error) {
 }
 
 func storeErr(err error) error {
+	slog.Warn("qauth bff: the session store failed") // never the error itself: it may name keys or values
 	return &Error{Status: http.StatusServiceUnavailable, Code: "STORE_UNAVAILABLE", Message: "The session store is not available. Please try again.", Err: err}
 }
 
@@ -694,7 +802,17 @@ func (b *BFF) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	if l != nil {
 		// the record is read again under the refresh queue and lock, so a refresh that just rotated the refresh token is the one revoked
-		last, err := b.endRec(ctx, l.h)
+		// revoked as soon as the record is gone, before the tidying up: a store that hangs there can't delay it
+		revoked := false
+		revoke := func(rec *bffRec) {
+			if rec.Rt == "" {
+				return
+			}
+			revoked = true
+			// the session is deleted by now: a browser that goes away must not keep the token alive
+			b.revoke(context.WithoutCancel(ctx), rec.Rt)
+		}
+		last, err := b.endRec(ctx, l.h, revoke)
 		if err != nil {
 			b.fail(w, storeErr(err))
 			return
@@ -703,8 +821,8 @@ func (b *BFF) Logout(w http.ResponseWriter, r *http.Request) {
 			last = l.rec
 		}
 		l.rec = last
-		if l.rec.Rt != "" {
-			b.revoke(ctx, l.rec.Rt)
+		if !revoked {
+			revoke(l.rec)
 		}
 	}
 	redirectTo := b.home
@@ -728,24 +846,33 @@ func (b *BFF) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // revoke tells qAuth (RFC 7009) the refresh token is finished. Best effort:
-// logout never waits long on it or fails because of it.
+// logout never waits long on it or fails because of it, but says so in the log.
 func (b *BFF) revoke(ctx context.Context, rt string) {
+	const failed = "qauth bff: the refresh token was not revoked at sign-out"
 	d, err := b.discovery(ctx)
-	if err != nil || d.revocation == "" {
+	if err != nil {
+		slog.Warn(failed, "reason", "qAuth's sign-in settings could not be read")
 		return
 	}
-	form := url.Values{"token": {rt}, "token_type_hint": {"refresh_token"}}
-	req, cancel, err := b.clientAuthRequest(ctx, d.revocation, form, 3*time.Second)
+	if d.revocation == "" {
+		return
+	}
+	req, cancel, err := b.formRequest(ctx, d.revocation, url.Values{"token": {rt}, "token_type_hint": {"refresh_token"}}, 3*time.Second)
 	if err != nil {
+		slog.Warn(failed, "reason", "the request could not be made")
 		return
 	}
 	defer cancel()
 	res, err := b.hc.Do(req)
-	if err != nil {
+	if err != nil { // never the error itself: it may carry what was sent
+		slog.Warn(failed, "reason", "qAuth could not be reached")
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 	res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		slog.Warn(failed, "status", res.StatusCode)
+	}
 }
 
 // BackChannelLogout is OpenID Connect Back-Channel Logout: qAuth POSTs
@@ -936,14 +1063,11 @@ func (b *BFF) discovery(ctx context.Context) (*bffDisc, error) {
 	return d, nil
 }
 
-func formEncode(s string) string { return url.QueryEscape(s) }
-
-// clientAuthRequest builds a form POST to a qAuth endpoint with the client's authentication.
-func (b *BFF) clientAuthRequest(ctx context.Context, endpoint string, form url.Values, timeout time.Duration) (*http.Request, context.CancelFunc, error) {
+// formRequest builds a form POST to a qAuth endpoint, naming the client. An app
+// people sign in to has no secret, so none is sent.
+func (b *BFF) formRequest(ctx context.Context, endpoint string, form url.Values, timeout time.Duration) (*http.Request, context.CancelFunc, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
-	if b.cfg.ClientSecret == "" {
-		form.Set("client_id", b.cfg.ClientID)
-	}
+	form.Set("client_id", b.cfg.ClientID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		cancel()
@@ -951,19 +1075,16 @@ func (b *BFF) clientAuthRequest(ctx context.Context, endpoint string, form url.V
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if b.cfg.ClientSecret != "" {
-		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(formEncode(b.cfg.ClientID)+":"+formEncode(b.cfg.ClientSecret))))
-	}
 	return req, cancel, nil
 }
 
-// tokenCall is a call to the token endpoint, with the client's authentication.
+// tokenCall is a call to the token endpoint.
 func (b *BFF) tokenCall(ctx context.Context, form url.Values) (int, map[string]any, error) {
 	d, err := b.discovery(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
-	req, cancel, err := b.clientAuthRequest(ctx, d.token, form, b.timeout)
+	req, cancel, err := b.formRequest(ctx, d.token, form, b.timeout)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1035,7 +1156,7 @@ func (b *BFF) readRec(ctx context.Context, h string) (*bffRec, error) {
 func (b *BFF) writeRec(ctx context.Context, h string, r *bffRec) error {
 	ttl := time.Duration(r.AbsExp-b.nowMs()) * time.Millisecond
 	if ttl <= 0 {
-		return b.destroy(ctx, h, r)
+		return b.destroy(ctx, h, r, nil)
 	}
 	raw, _ := json.Marshal(r)
 	return b.store.Set(ctx, "s:"+h, string(raw), ttl)
@@ -1173,15 +1294,21 @@ func (b *BFF) load(ctx context.Context, r *http.Request, quiet bool) (*bffLoaded
 // end ends a session after any refresh of it that is running (a refresh that
 // finishes later never brings it back).
 func (b *BFF) end(ctx context.Context, h string) error {
-	_, err := b.endRec(ctx, h)
+	_, err := b.endRec(ctx, h, nil)
 	return err
 }
 
+// bffEndTimeout bounds ending a session, which no longer ends with the request.
+var bffEndTimeout = 30 * time.Second // a variable for the tests
+
 // endRec is end, answering the record as it was when it ended (nil when it
 // was already gone): the one to revoke, whatever a refresh did meanwhile.
-func (b *BFF) endRec(ctx context.Context, h string) (*bffRec, error) {
+func (b *BFF) endRec(ctx context.Context, h string, onGone func(*bffRec)) (*bffRec, error) {
 	var rec *bffRec
 	err := b.queue.do("refresh:"+h, func() error {
+		// ending does not stop because the browser went away (the store may have deleted already); its own time limit
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bffEndTimeout)
+		defer cancel()
 		if b.locker != nil { // another instance's refresh holds this lock: wait for it, so it can't bring the session back
 			unlock, err := b.locker.Lock(ctx, "lock:"+h, 30*time.Second)
 			if err != nil {
@@ -1193,21 +1320,39 @@ func (b *BFF) endRec(ctx context.Context, h string) (*bffRec, error) {
 		if rec, err = b.readRec(ctx, h); err != nil {
 			return err
 		}
-		return b.destroy(ctx, h, rec)
+		return b.destroy(ctx, h, rec, onGone)
 	})
 	return rec, err
 }
 
-func (b *BFF) destroy(ctx context.Context, h string, rec *bffRec) error {
+// destroy deletes a session. Once its record is gone the session is over: a
+// failure before that is an error (nothing has ended, try again), and what is
+// left to tidy up after it never is, so sign-out goes on to revoke the refresh
+// token. A delete that reports a failure may still have happened, so the record
+// is read again. onGone runs once it is gone, before the tidying up. A list
+// entry left behind is skipped by back-channel logout.
+func (b *BFF) destroy(ctx context.Context, h string, rec *bffRec, onGone func(*bffRec)) error {
 	if rec == nil {
 		rec, _ = b.readRec(ctx, h)
 	}
 	if err := b.store.Delete(ctx, "s:"+h); err != nil {
-		return err
+		// its own time: a delete that hung has spent the other
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if _, left, rerr := b.store.Get(rctx, "s:"+h); rerr != nil || left {
+			return err // still there, or can't tell: nothing is claimed ended
+		}
+		slog.Warn("qauth bff: the session store reported a failure, but the session is deleted")
 	}
-	if err := b.store.Delete(ctx, "seen:"+h); err != nil {
-		return err
+	if rec != nil && onGone != nil {
+		onGone(rec)
 	}
+	tidy := func(err error) {
+		if err != nil {
+			slog.Warn("qauth bff: the session ended, but the store failed while tidying up after it")
+		}
+	}
+	tidy(b.store.Delete(ctx, "seen:"+h))
 	if rec == nil {
 		return nil
 	}
@@ -1226,11 +1371,10 @@ func (b *BFF) destroy(ctx context.Context, h string, rec *bffRec) error {
 		})
 	}
 	if rec.Sid != "" {
-		if err := drop("sid:" + sha256Hex(rec.Iss+"\n"+rec.Sid)); err != nil {
-			return err
-		}
+		tidy(drop("sid:" + sha256Hex(rec.Iss+"\n"+rec.Sid)))
 	}
-	return drop("sub:" + sha256Hex(rec.Iss+"\n"+rec.Sub))
+	tidy(drop("sub:" + sha256Hex(rec.Iss+"\n"+rec.Sub)))
+	return nil
 }
 
 func (b *BFF) endBySid(ctx context.Context, sid, sub string) error {
@@ -1314,7 +1458,7 @@ func (b *BFF) refreshLocked(ctx context.Context, h string, due func(*bffRec) boo
 		if stillGood {
 			return rec, nil
 		}
-		return nil, b.destroy(ctx, h, rec) // nothing to renew with
+		return nil, b.destroy(ctx, h, rec, nil) // nothing to renew with
 	}
 	b.mu.Lock()
 	until := b.failed[h]
@@ -1353,7 +1497,7 @@ func (b *BFF) refreshLocked(ctx context.Context, h string, due func(*bffRec) boo
 		return &next, nil
 	}
 	if tokens["error"] == "invalid_grant" {
-		return nil, b.destroy(ctx, h, rec) // qAuth ended the session or refused the token: signed out
+		return nil, b.destroy(ctx, h, rec, nil) // qAuth ended the session or refused the token: signed out
 	}
 	return b.refreshFailed(h, rec, stillGood, fmt.Errorf("token endpoint answered HTTP %d", status))
 }

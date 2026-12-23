@@ -45,6 +45,13 @@ type seedInfo struct {
 	PAT struct{ ID, Secret string } `json:"pat"`
 	// TVNumber: the number the waiting TV shows (number matching)
 	TVNumber int `json:"tvNumber"`
+	// management tokens (EXA-1782): one that manages, one that only reads
+	MgmtToken     string `json:"mgmtToken"`
+	MgmtReadToken string `json:"mgmtReadToken"`
+	// an API of those tests' own, with a permission and a level
+	DeskAPI        string `json:"deskApi"`
+	DeskPermission string `json:"deskPermission"`
+	DeskLevel      string `json:"deskLevel"`
 }
 
 var testServer struct {
