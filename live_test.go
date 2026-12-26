@@ -613,8 +613,16 @@ func TestLiveMyAccount(t *testing.T) {
 	// signing out everywhere from a product asks no proof (the app decides when an action needs a code),
 	// so it is not run here with cafe-admin's token: it would really end the sessions the other tests of
 	// this server read.
-	if n := must(me.Sessions.EndAll(ctx))(t); n != 2 {
+	// "sign out everywhere" ends every sign-in of the person, also the app's that the token itself belongs to and that the sign-in
+	// engine does not list (EXA-2258): this person has their own seeded account for it, so that no other test depends on the order.
+	// count: the two sessions the engine lists and the one app sign-in of qAuth's own record.
+	gone := c.As(s.LeaverToken).Account
+	if n := must(gone.Sessions.EndAll(ctx))(t); n != 3 {
 		t.Fatal(n)
+	}
+	_, err = gone.Sessions.EndAll(ctx) // the token's own sign-in is over
+	if e := wantStatus(t, err, 401); e.Code != "SESSION_ENDED" {
+		t.Fatalf("%+v", e)
 	}
 }
 

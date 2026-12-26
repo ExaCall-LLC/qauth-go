@@ -130,8 +130,9 @@ type BackendOrg struct {
 	ID string
 	t  *transport
 
-	Members     *BackendMembers
-	Invitations *BackendInvitations
+	Members      *BackendMembers
+	ExistingOrgs *BackendExistingOrgs
+	Invitations  *BackendInvitations
 	// Assignments are who holds which roles of one app.
 	Assignments *BackendAssignments
 	SubOrgs     *BackendSubOrgs
@@ -141,6 +142,7 @@ func newBackendOrg(t *transport, id string) *BackendOrg {
 	o := &BackendOrg{ID: id, t: t}
 	o.Members, o.Invitations = &BackendMembers{o}, &BackendInvitations{o}
 	o.Assignments, o.SubOrgs = &BackendAssignments{o}, &BackendSubOrgs{o}
+	o.ExistingOrgs = &BackendExistingOrgs{o}
 	return o
 }
 
@@ -189,7 +191,8 @@ func (o *BackendOrg) GivableRoles(ctx context.Context) ([]GivableRole, error) {
 
 // InviteFirstAdmin names the first admin of an organization that has none.
 // FirstAdminName, FirstAdminLanguage, FirstAdminPhone and FirstAdminAppID
-// describe the person and the email. This route takes no idempotency key:
+// describe the person and the email; WithoutInvitation keeps it for later
+// (ResendFirstAdmin sends it). This route takes no idempotency key:
 // IdempotencyKey is refused.
 func (o *BackendOrg) InviteFirstAdmin(ctx context.Context, email string, opts ...CreateOption) (*FirstAdmin, error) {
 	var c createOptions
@@ -200,6 +203,9 @@ func (o *BackendOrg) InviteFirstAdmin(ctx context.Context, email string, opts ..
 		return nil, invalidArgument("InviteFirstAdmin takes no idempotency key")
 	}
 	body := map[string]any{"email": email, "invite": true}
+	if c.held {
+		body = map[string]any{"email": email, "sendInvitation": false}
+	}
 	for k, v := range map[string]string{"name": c.name, "language": c.language, "phone": c.phone, "appId": c.appID} {
 		if v != "" {
 			body[k] = v
@@ -331,7 +337,7 @@ func (x *BackendSubOrgs) Create(ctx context.Context, s NewSubOrg, opts ...Create
 	for _, f := range opts {
 		f(&c)
 	}
-	if c.name != "" || c.language != "" || c.phone != "" || c.appID != "" {
+	if c.name != "" || c.language != "" || c.phone != "" || c.appID != "" || c.held {
 		return nil, invalidArgument("SubOrgs.Create takes the first admin in NewSubOrg (AdminName, AdminLanguage, AdminPhone, AdminAppID)")
 	}
 	t := x.o.t
@@ -340,6 +346,24 @@ func (x *BackendSubOrgs) Create(ctx context.Context, s NewSubOrg, opts ...Create
 	}
 	var out CreatedOrg
 	return ret(&out, t.call(ctx, http.MethodPost, x.o.p("/suborgs"), nil, s, &out))
+}
+
+// BackendExistingOrgs finds the organizations a person already owns (the
+// management token needs tenant.orglookup) and brings one with no parent in an
+// API under the tenant organization there (tenant.orgs).
+type BackendExistingOrgs struct{ o *BackendOrg }
+
+// Find answers the organizations the person with this email is an Owner of.
+func (x *BackendExistingOrgs) Find(ctx context.Context, email, apiID string) ([]ExistingOrg, error) {
+	var out []ExistingOrg
+	return out, x.o.t.call(ctx, http.MethodPost, x.o.p("/existing-orgs/search"), nil, map[string]string{"email": email, "api": apiID}, &out)
+}
+
+// BringIn makes the tenant organization the organization's parent in this API
+// only, with these levels.
+func (x *BackendExistingOrgs) BringIn(ctx context.Context, orgID, apiID string, levelIDs []string) (*ExistingOrg, error) {
+	var out ExistingOrg
+	return ret(&out, x.o.t.call(ctx, http.MethodPut, x.o.p("/existing-orgs/"+seg(orgID)+"/levels/"+seg(apiID)), nil, map[string][]string{"levelIds": levelIDs}, &out))
 }
 
 // BackendRoles are your apps' permissions and roles. apiID is the API's id.

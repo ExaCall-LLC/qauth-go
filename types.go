@@ -235,9 +235,36 @@ type Org struct {
 	// AdminCount: how many admins it has (the new model: Owners and Admins).
 	// HasAdmin false is "No admin yet": an organization your tenant created
 	// before its admin was known; the tenant adds the first admin.
-	AdminCount int       `json:"adminCount"`
-	HasAdmin   bool      `json:"hasAdmin"`
-	CreatedAt  time.Time `json:"createdAt"`
+	AdminCount int  `json:"adminCount"`
+	HasAdmin   bool `json:"hasAdmin"`
+	// FirstAdminStatus is "not_invited" while the first admin is named and
+	// not invited yet (SendInvitation false); in lists.
+	FirstAdminStatus string    `json:"firstAdminStatus,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// ExistingOrgLevel is one level an organization holds in an API.
+type ExistingOrgLevel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ExistingOrg is an organization a person is already an Owner of.
+type ExistingOrg struct {
+	OrgID string `json:"orgId"`
+	Name  string `json:"name"`
+	// HasAccess: it can use the API today. Levels: the levels it holds there.
+	HasAccess bool               `json:"hasAccess"`
+	Levels    []ExistingOrgLevel `json:"levels"`
+	// UnderThisParent: its parent in the API is the organization asked about.
+	UnderThisParent bool `json:"underThisParent"`
+	// OwnerEmailProven: from Find only (BringIn names no address: nil): the
+	// person proved the address you asked about (a link or a code emailed to
+	// it). When false, confirm with the person before using this organization.
+	OwnerEmailProven *bool `json:"ownerEmailProven,omitempty"`
+	// CanBringIn: it has no parent in the API, so BringIn can put it under
+	// the tenant organization there.
+	CanBringIn bool `json:"canBringIn"`
 }
 
 // OrgSettings are an organization's settings (admins).
@@ -383,7 +410,7 @@ type Invitation struct {
 	RoleIDs       []string `json:"roleIds,omitempty"`
 	AppID         string   `json:"appId,omitempty"`
 	ReturnURL     string   `json:"returnUrl,omitempty"`
-	Status        string   `json:"status"` // pending | accepted | revoked | locked
+	Status        string   `json:"status"` // pending | accepted | revoked | locked | not_sent (a first admin not invited yet)
 	Expired       bool     `json:"expired"`
 	InvitedBy     string   `json:"invitedBy"`
 	InvitedByName string   `json:"invitedByName,omitempty"`
@@ -866,6 +893,14 @@ type NewSubOrg struct {
 	// choose its password; no password in the email or the answer). Always on for a new account when an organization
 	// creates its child: it never sees a password. Needs a default email channel.
 	Invite bool `json:"invite,omitempty"`
+	// SendInvitation false (a pointer to false; with AdminEmail): name the
+	// first admin and tell nobody. Nobody is an admin until you send the
+	// invitation (ResendFirstAdmin) and the person accepts it. The answer has
+	// AdminUserID and InvitationStatus "not_sent", the same whether or not the
+	// address has an account; a new person gets no account yet and can't sign
+	// in. For an organization's API key, or a management token on the new
+	// organization model. nil: as before.
+	SendInvitation *bool `json:"sendInvitation,omitempty"`
 }
 
 // CreatedSubOrg is a new child organization.
@@ -877,6 +912,11 @@ type CreatedSubOrg struct {
 	AdminExisting        bool   `json:"adminExisting"`
 	// Invited: the first admin was emailed.
 	Invited bool `json:"invited,omitempty"`
+	// With SendInvitation false: the id the first admin has or will have, the
+	// invitation kept for later, and "not_sent".
+	AdminUserID      string `json:"adminUserId,omitempty"`
+	InvitationID     string `json:"invitationId,omitempty"`
+	InvitationStatus string `json:"invitationStatus,omitempty"`
 }
 
 // Branding is an organization's white-label sign-in look.

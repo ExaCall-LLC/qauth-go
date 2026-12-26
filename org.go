@@ -31,6 +31,8 @@ type OrgClient struct {
 	APIKeys *APIKeys
 	// SSO is company sign-in (admins).
 	SSO *SSO
+	// ExistingOrgs finds the organizations a person already owns.
+	ExistingOrgs *ExistingOrgs
 	// SubOrgs are the organization's child organizations.
 	SubOrgs *SubOrgs
 	// Branding is the organization's white-label sign-in look.
@@ -55,6 +57,7 @@ func newOrgClient(t *transport, id string) *OrgClient {
 	o.Domains = &Domains{o}
 	o.APIKeys = &APIKeys{o}
 	o.SSO = &SSO{o}
+	o.ExistingOrgs = &ExistingOrgs{o}
 	o.SubOrgs = &SubOrgs{o}
 	o.Branding = &OrgBranding{o}
 	o.Design = &OrgDesign{o}
@@ -342,6 +345,29 @@ func (x *SSO) Remove(ctx context.Context) error {
 	return x.o.t.call(ctx, http.MethodDelete, x.o.p("/sso"), nil, nil, nil)
 }
 
+// ExistingOrgs finds the organizations a person already owns, for an app that
+// creates organizations from its own admin interface. Only the TENANT
+// organization's own API key with the permission org.existing.find, scope qauth:org:existing (this client's
+// organization is the tenant organization); every other caller gets 403.
+type ExistingOrgs struct{ o *OrgClient }
+
+// Find answers the organizations the person with this email is an Owner of: an
+// offer to make, never a block. Empty for an unknown email and for a person
+// who owns nothing.
+func (x *ExistingOrgs) Find(ctx context.Context, email, apiID string) ([]ExistingOrg, error) {
+	var out []ExistingOrg
+	return out, x.o.t.call(ctx, http.MethodPost, x.o.p("/existing-orgs/search"), nil, map[string]string{"email": email, "api": apiID}, &out)
+}
+
+// BringIn makes the tenant organization the parent, in this API only, of an
+// organization that has none there, with these levels; its other apps stay as
+// they are. The key needs org.suborgs.create too. 409 parent_exists
+// when another organization is its parent there.
+func (x *ExistingOrgs) BringIn(ctx context.Context, orgID, apiID string, levelIDs []string) (*ExistingOrg, error) {
+	var out ExistingOrg
+	return ret(&out, x.o.t.call(ctx, http.MethodPut, x.o.p("/existing-orgs/"+seg(orgID)+"/levels/"+seg(apiID)), nil, map[string][]string{"levelIds": levelIDs}, &out))
+}
+
 // SubOrgs are an organization's direct child organizations.
 type SubOrgs struct{ o *OrgClient }
 
@@ -396,7 +422,10 @@ type FirstAdmin struct {
 	Invited      bool       `json:"invited,omitempty"`
 	InvitationID string     `json:"invitationId,omitempty"`
 	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
-	Warnings     []string   `json:"warnings,omitempty"`
+	// InvitationStatus "not_sent": asked WithoutInvitation; nothing was sent
+	// and UserID is the id the person has or will have.
+	InvitationStatus string   `json:"invitationStatus,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
 // InviteFirstAdmin names the first admin of a direct child that has none: the
@@ -421,7 +450,10 @@ func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, o
 	if o.idempotencyKey != "" {
 		t = t.withHeader("Idempotency-Key", o.idempotencyKey)
 	}
-	body := map[string]string{"email": email}
+	body := map[string]any{"email": email}
+	if o.held {
+		body["sendInvitation"] = false
+	}
 	if o.name != "" {
 		body["name"] = o.name
 	}
@@ -440,7 +472,7 @@ func (x *SubOrgs) InviteFirstAdmin(ctx context.Context, childID, email string, o
 
 // ResendFirstAdmin gives the child's pending first-admin invitation a new
 // link and seven more days (emailed to the person only; the old link stops
-// working). 404 when none is pending.
+// working). It also sends one kept WithoutInvitation. 404 when none is pending.
 func (x *SubOrgs) ResendFirstAdmin(ctx context.Context, childID string) (*FirstAdmin, error) {
 	var out FirstAdmin
 	return ret(&out, x.o.t.call(ctx, http.MethodPost, x.o.p("/suborgs/"+seg(childID)+"/first-admin/resend"), nil, nil, &out))
@@ -455,7 +487,17 @@ func (x *SubOrgs) CancelFirstAdmin(ctx context.Context, childID string) error {
 // CreateOption changes how SubOrgs.Create and SubOrgs.InviteFirstAdmin send their request.
 type CreateOption func(*createOptions)
 
-type createOptions struct{ idempotencyKey, name, language, phone, appID string }
+type createOptions struct {
+	idempotencyKey, name, language, phone, appID string
+	held                                         bool
+}
+
+// WithoutInvitation names the first admin and tells nobody (InviteFirstAdmin):
+// the person is not an admin until ResendFirstAdmin sends the invitation and
+// they accept it. Naming again with it replaces the unsent one (that is how a
+// wrong address is corrected). For SubOrgs.Create use
+// NewSubOrg.SendInvitation.
+func WithoutInvitation() CreateOption { return func(o *createOptions) { o.held = true } }
 
 // FirstAdminName is the person's display name (InviteFirstAdmin, optional): the
 // name of a new account and the greeting in the invitation. An existing
