@@ -163,8 +163,8 @@ err = me.Tokens.Revoke(ctx, tk.Key.ID)
 
 // my account
 sec, err := me.Account.Security(ctx)
-err = me.Account.ChangePassword(ctx, "", next) // current is ignored
-// qAuth asks for no proof (password, code, passkey) before a change: your app decides
+err = me.Account.ChangePassword(ctx, current, next) // current: their password now ("" if they have none)
+// Except the current password when changing it, qAuth asks for no proof (password, code, passkey) before a change: your app decides
 // when an action needs a code (Codes.Send / Codes.Check). Answers to handle: 401
 // SESSION_ENDED (sign in again), 403 TOKEN_NEEDS_CLIENT (a token that names no client),
 // 403 EMAIL_CHECK_NEEDED (Data has emailCheck, the masked email: after an admin reset of
@@ -466,6 +466,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.65.2** (2026-12-27): `Account.ChangePassword(ctx, current, next)` sends `current`: qAuth now checks it (EXA-2669). **Upgrade: earlier versions never send it, so their call is refused (`422 CURRENT_PASSWORD_REQUIRED`) for anyone who has a password.** The signature is unchanged. Nothing removed.
 - **0.65.1** (2026-12-27): a renewal that fails on qAuth's side is never read as signed out: the forwarder answers 503 `REFRESH_UNAVAILABLE` instead of passing on the API's 401, and a sign-in that returns while qAuth is down answers 503, not `CODE_REFUSED` (qAuth EXA-2654). Nothing removed.
 - **0.65.0** (2026-12-27): `ForwardConfig.PageOrigin`, for an app behind a reverse proxy: its fixed public address, told to qAuth as the page a change is for (never build it from the request). Nothing removed.
 - **0.64.1** (2026-12-27): the forwarder tells qAuth which page a change is for (`X-Qauth-Page-Origin`), so a passkey is offered only where it can work (qAuth EXA-2621). Nothing removed.

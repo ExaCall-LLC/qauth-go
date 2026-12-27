@@ -98,7 +98,7 @@ func TestNoProofIsSent(t *testing.T) {
 		}
 	}
 	want := []string{
-		`{"emailCode":"111111"}`, `{}`, `{"emailCode":"111111","phone":"+966512345678"}`, `{}`, `{}`, `{"emailCode":"111111"}`, `{}`, `{}`, `{"new":"new-pass"}`,
+		`{"emailCode":"111111"}`, `{}`, `{"emailCode":"111111","phone":"+966512345678"}`, `{}`, `{}`, `{"emailCode":"111111"}`, `{}`, `{}`, `{"current":"old","new":"new-pass"}`,
 		`{"orgId":"o1","name":"x","permissions":["p"]}`,
 	}
 	if len(calls) != len(want) {

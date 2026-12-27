@@ -233,10 +233,12 @@ func (a *Account) Security(ctx context.Context) (*MySecurity, error) {
 	return ret(&out, a.t.call(ctx, http.MethodGet, "/v1/me/security", nil, nil, &out))
 }
 
-// ChangePassword changes the person's password. qAuth asks no proof, so
-// current is ignored and never sent.
+// ChangePassword changes the person's password. current is their password
+// now; qAuth refuses a missing or wrong one (CURRENT_PASSWORD_REQUIRED,
+// CURRENT_PASSWORD_WRONG, then CURRENT_PASSWORD_TRIES). Pass "" for someone
+// who has no password yet.
 func (a *Account) ChangePassword(ctx context.Context, current, next string) error {
-	return a.t.call(ctx, http.MethodPut, "/v1/me/password", nil, map[string]string{"new": next}, nil)
+	return a.t.call(ctx, http.MethodPut, "/v1/me/password", nil, map[string]string{"current": current, "new": next}, nil)
 }
 
 // RecoveryCodes makes ten new single-use codes, shown once (the old ones

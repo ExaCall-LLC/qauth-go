@@ -570,8 +570,9 @@ func TestLiveMyAccount(t *testing.T) {
 	if !sec.HasPassword || sec.Authenticator {
 		t.Fatalf("%+v", sec)
 	}
-	// qAuth asks no proof: the new password is enough, current is ignored
-	if err := me.ChangePassword(ctx, "not the current one", "Brand-new-pass-1!"); err != nil {
+	// the current password is checked (EXA-2669); no other proof is asked
+	wantStatus(t, me.ChangePassword(ctx, "not the current one", "Brand-new-pass-1!"), 422)
+	if err := me.ChangePassword(ctx, "Pass-shop-admin-1!", "Brand-new-pass-1!"); err != nil {
 		t.Fatal(err)
 	}
 	uri, _, err := me.Authenticator.Start(ctx, nil) // no password, no code
