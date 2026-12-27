@@ -466,6 +466,7 @@ keys generated in the test.
 
 ## Changes
 
+- **0.65.1** (2026-12-27): a renewal that fails on qAuth's side is never read as signed out: the forwarder answers 503 `REFRESH_UNAVAILABLE` instead of passing on the API's 401, and a sign-in that returns while qAuth is down answers 503, not `CODE_REFUSED` (qAuth EXA-2654). Nothing removed.
 - **0.65.0** (2026-12-27): `ForwardConfig.PageOrigin`, for an app behind a reverse proxy: its fixed public address, told to qAuth as the page a change is for (never build it from the request). Nothing removed.
 - **0.64.1** (2026-12-27): the forwarder tells qAuth which page a change is for (`X-Qauth-Page-Origin`), so a passkey is offered only where it can work (qAuth EXA-2621). Nothing removed.
 - **0.64.0** (2026-12-26): for apps that create organizations from their own admin interface (qAuth EXA-2603). `Org(id).ExistingOrgs.Find` (each row says `OwnerEmailProven`) and `.BringIn` (also on the management-token client): the organizations a person already owns, and bringing one with no parent in an API under the tenant organization there. `NewSubOrg.SendInvitation` (false) and the `WithoutInvitation()` option of `InviteFirstAdmin` name a first admin and tell nobody until `ResendFirstAdmin`. `Org.FirstAdminStatus`. Needs a qAuth server with EXA-2603. Nothing removed.

@@ -480,6 +480,11 @@ func (b *BFF) Callback(w http.ResponseWriter, r *http.Request) {
 		fail(502, "ISSUER_UNAVAILABLE", "qAuth could not be reached. Please try again.")
 		return
 	}
+	if status >= http.StatusInternalServerError || status == http.StatusTooManyRequests {
+		// qAuth's own trouble, not the code's
+		fail(503, "ISSUER_UNAVAILABLE", "qAuth could not be reached. Please try again.")
+		return
+	}
 	if status != http.StatusOK {
 		fail(400, "CODE_REFUSED", "qAuth refused the sign-in code. Please try again.")
 		return
@@ -1428,13 +1433,13 @@ func (b *BFF) fresh(ctx context.Context, h string, seen *bffRec, rejected string
 	var out *bffRec
 	err := b.queue.do("refresh:"+h, func() error {
 		var err error
-		out, err = b.refreshLocked(context.WithoutCancel(ctx), h, due)
+		out, err = b.refreshLocked(context.WithoutCancel(ctx), h, due, rejected != "")
 		return err
 	})
 	return out, err
 }
 
-func (b *BFF) refreshLocked(ctx context.Context, h string, due func(*bffRec) bool) (*bffRec, error) {
+func (b *BFF) refreshLocked(ctx context.Context, h string, due func(*bffRec) bool, refused bool) (*bffRec, error) {
 	if b.locker != nil {
 		unlock, err := b.locker.Lock(ctx, "lock:"+h, 30*time.Second)
 		if err != nil {
@@ -1463,6 +1468,8 @@ func (b *BFF) refreshLocked(ctx context.Context, h string, due func(*bffRec) boo
 	b.mu.Lock()
 	until := b.failed[h]
 	b.mu.Unlock()
+	// a token the API just refused is no good to hand back, however long it has left
+	stillGood = stillGood && !refused
 	if until.After(b.now()) {
 		if stillGood {
 			return rec, nil

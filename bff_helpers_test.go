@@ -67,6 +67,7 @@ type fakeIdP struct {
 	idKey        *signingKey
 	refreshDelay time.Duration
 	failRefresh  int
+	codeDown     bool // the token endpoint answers 503 to a code
 	expiresIn    int
 	noRefreshTok bool
 	noEndSession bool
@@ -178,6 +179,11 @@ func (x *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		x.mu.Lock()
+		if x.codeDown {
+			x.mu.Unlock()
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		c, ok := x.codes[form.Get("code")]
 		delete(x.codes, form.Get("code"))
 		x.mu.Unlock()

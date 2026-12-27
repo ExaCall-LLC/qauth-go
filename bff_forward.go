@@ -390,7 +390,15 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// only an API that says the token is the problem (WWW-Authenticate: Bearer error="invalid_token") gets a renewed token;
 	// any other 401 is the API's own answer
 	if err == nil && res.StatusCode == http.StatusUnauthorized && fwdInvalid.MatchString(res.Header.Get("WWW-Authenticate")) {
-		if t2, terr := f.b.AccessTokenFor(r, token); terr == nil && t2 != "" && t2 != token {
+		t2, terr := f.b.AccessTokenFor(r, token)
+		if terr != nil {
+			// it can't be renewed right now: 503, never the API's 401 (which pages read as signed out)
+			res.Body.Close()
+			cancel()
+			f.refusal(w, terr)
+			return
+		}
+		if t2 != "" && t2 != token {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 			res.Body.Close()
 			cancel()
