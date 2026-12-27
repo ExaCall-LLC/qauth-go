@@ -343,6 +343,12 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Header.Get("Accept") == "" {
 			req.Header.Set("Accept", "application/json")
 		}
+		// which page a change is for (qAuth offers only second steps that work
+		// there); never the caller's own word for it
+		req.Header.Del("X-Qauth-Page-Origin")
+		if o := r.Header.Get("Origin"); o != "" && method != http.MethodGet {
+			req.Header.Set("X-Qauth-Page-Origin", o)
+		}
 		if org != "" {
 			req.Header.Set(f.org, org)
 		}

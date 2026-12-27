@@ -637,3 +637,28 @@ func TestForwardAnswersThatAreNotStreamsAreCapped(t *testing.T) {
 		t.Errorf("1 MiB under the default: %d", res.StatusCode)
 	}
 }
+
+// The page a change is for goes upstream as a hint (EXA-2621), never as Origin.
+func TestForwardNamesThePage(t *testing.T) {
+	f := newFwdRig(t, nil)
+	f.call("POST", "/api/qphone/v1/calls", with(csrfH, "Origin", "https://app.test", "X-Qauth-Page-Origin", "https://forged.test", "Content-Type", "application/json"), strings.NewReader(`{}`))
+	f.call("GET", "/api/qphone/v1/calls", map[string]string{"X-Qauth-Page-Origin": "https://forged.test"}, nil)
+	if len(f.calls) != 2 {
+		t.Fatalf("calls: %d", len(f.calls))
+	}
+	if f.calls[0].Header.Get("X-Qauth-Page-Origin") != "https://app.test" || f.calls[0].Header.Get("Origin") != "" {
+		t.Fatalf("%v", f.calls[0].Header)
+	}
+	if f.calls[1].Header.Get("X-Qauth-Page-Origin") != "" {
+		t.Fatal("a page's own hint went upstream")
+	}
+}
+
+// A caller's own page hint never goes upstream, even where the app forwards that header.
+func TestForwardRemovesACallersOwnPage(t *testing.T) {
+	f := newFwdRig(t, func(c *ForwardConfig) { c.ForwardHeaders = []string{"X-Qauth-Page-Origin"} })
+	f.call("GET", "/api/qphone/v1/calls", map[string]string{"X-Qauth-Page-Origin": "https://forged.test"}, nil)
+	if len(f.calls) != 1 || f.calls[0].Header.Get("X-Qauth-Page-Origin") != "" {
+		t.Fatalf("%d %v", len(f.calls), f.calls)
+	}
+}
