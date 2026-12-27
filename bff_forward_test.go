@@ -662,3 +662,19 @@ func TestForwardRemovesACallersOwnPage(t *testing.T) {
 		t.Fatalf("%d %v", len(f.calls), f.calls)
 	}
 }
+
+// An app behind a reverse proxy names its fixed public address as the page a change is for (EXA-2621).
+func TestForwardPageOrigin(t *testing.T) {
+	f := newFwdRig(t, func(c *ForwardConfig) { c.PageOrigin = "https://app.acme.test" })
+	f.call("POST", "/api/qphone/v1/calls", with(csrfH, "Origin", "https://other.test", "Content-Type", "application/json"), strings.NewReader(`{}`))
+	f.call("GET", "/api/qphone/v1/calls", nil, nil)
+	if len(f.calls) != 2 || f.calls[0].Header.Get("X-Qauth-Page-Origin") != "https://app.acme.test" || f.calls[1].Header.Get("X-Qauth-Page-Origin") != "" {
+		t.Fatalf("%+v", f.calls)
+	}
+	for _, bad := range []string{"app.acme.test", "https://app.acme.test/path", "http://app.acme.test", "https://*.acme.test"} {
+		cfg := ForwardConfig{Mount: "/api", PageOrigin: bad, Upstreams: map[string]Upstream{"a": {BaseURL: "https://a.example", Paths: []*regexp.Regexp{regexp.MustCompile(`^/.*$`)}}}}
+		if _, err := f.bff.Forwarder(cfg); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

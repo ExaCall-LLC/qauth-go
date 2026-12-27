@@ -2,6 +2,7 @@ package qauth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,12 @@ type ForwardConfig struct {
 	// your platform sets; it is never guessed. BrowserIP alone implies Browser.
 	Browser   bool
 	BrowserIP func(*http.Request) string
+	// PageOrigin is your app's own public address (e.g.
+	// "https://app.example.com"), for an app behind a reverse proxy: qAuth is
+	// told it as the page a change is for, so it offers only second steps that
+	// work there. It must be your fixed public address: never build it from the
+	// request (Host, Origin, X-Forwarded-*). Default: the request's Origin header.
+	PageOrigin string
 	// ResponseTypes are the media types an answer may have. Default: JSON,
 	// text/event-stream, text/plain, text/csv, application/octet-stream.
 	ResponseTypes []*regexp.Regexp
@@ -136,6 +143,7 @@ type fwdUpstream struct {
 }
 
 type forwarder struct {
+	page     string // ForwardConfig.PageOrigin
 	b        *BFF
 	mount    string
 	ups      map[string]*fwdUpstream
@@ -157,6 +165,14 @@ type forwarder struct {
 func (b *BFF) Forwarder(cfg ForwardConfig) (http.Handler, error) {
 	f := &forwarder{b: b, maxBody: cfg.MaxBodyBytes, org: strings.ToLower(cfg.OrgHeader), browser: cfg.Browser || cfg.BrowserIP != nil, ip: cfg.BrowserIP,
 		types: cfg.ResponseTypes, timeout: cfg.Timeout, ups: map[string]*fwdUpstream{}, agentUA: "qauth-go-bff/" + Version, csrfName: b.csrf}
+	if o := cfg.PageOrigin; o != "" {
+		u, err := url.Parse(o)
+		local := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+		if err != nil || u.Host == "" || strings.Contains(o, "*") || o != u.Scheme+"://"+u.Host || (u.Scheme != "https" && !(u.Scheme == "http" && local)) {
+			return nil, fmt.Errorf("qauth: forwarder: PageOrigin must be your app's own address like \"https://app.example.com\" (no path), not %q", o)
+		}
+		f.page = o
+	}
 	f.mount = "/" + strings.Trim(cfg.Mount, "/")
 	if f.mount == "/" {
 		return nil, errors.New("qauth: forwarder: Mount must be a path like /api")
@@ -346,7 +362,7 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// which page a change is for (qAuth offers only second steps that work
 		// there); never the caller's own word for it
 		req.Header.Del("X-Qauth-Page-Origin")
-		if o := r.Header.Get("Origin"); o != "" && method != http.MethodGet {
+		if o := cmp.Or(f.page, r.Header.Get("Origin")); o != "" && method != http.MethodGet {
 			req.Header.Set("X-Qauth-Page-Origin", o)
 		}
 		if org != "" {
